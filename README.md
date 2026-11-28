@@ -31,7 +31,7 @@
 
 > **项目沿革**：[Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api)（已删库）→ [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（面板增强分支，2026-10-21 停止维护）→ **本仓库（继任维护）**。
 >
-> **代码基线与最新修改参考**：自 **v1.17.0** 起，本仓库的代码基线换成了 [zx-yk/workbuddy2api-panel](https://github.com/zx-yk/workbuddy2api-panel) 的 `integrated` 分支（同样以上游 `73a7560` 为共同祖先，v1.16.30）——该分支持续跟进上游停更后的协议变化（出站形态、保活、限流预算、调度），本仓库在此基础上叠加自有修复。另参考了 [jin66god/workbuddy2api-panel](https://github.com/jin66god/workbuddy2api-panel) 与 [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) 的单项实现（输出预算下限、reasoning 镜像、Kimi `$ref` 展开、11140 连坐保护、内联思考标签等），逐项移植并在本仓库独立验证。**这些参考不构成官方继承关系**，各分支的维护状态与质量需自行评估。
+> **代码基线与最新修改参考**：自 **v1.17.0** 起，本仓库的代码基线换成了 [zx-yk/workbuddy2api-panel](https://github.com/zx-yk/workbuddy2api-panel) 的 `integrated` 分支（同样以上游 `73a7560` 为共同祖先，v1.16.30），本仓库在此基础上叠加自有修复。**该分支已于 2026-11-14 归档（只读）**，所以它对我们是一个**冻结的快照**而非持续跟随的上游——协议跟进这条线目前由本仓库自己承担，参考对象转为下面两家仍在活跃的分支。另参考了 [jin66god/workbuddy2api-panel](https://github.com/jin66god/workbuddy2api-panel) 与 [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) 的单项实现（输出预算下限、reasoning 镜像、Kimi `$ref` 展开、11140 连坐保护、内联思考标签等），逐项移植并在本仓库独立验证。**这些参考不构成官方继承关系**，各分支的维护状态与质量需自行评估。
 > 面板分支已完整吸收 Sliverkiss 删库前的最后一次更新（`ea8b1e5`），并在其基础上重构了可视化运维层；差异概览见 [与上游的差异](#-与上游的差异)，上游设计的精巧之处（账号池调度、错误分类、提示词体系）原样保留，详见下文。
 
 > ⚠️ **本项目仅限自用账号（签到 / 保活 / 个人工具接入），不支持同时也是禁止批量小号分发额度、二次打包或收费售卖。** 详见 [使用声明（必读）](#使用声明必读)。
@@ -233,6 +233,7 @@ WorkBuddy2API 是一个自托管的**多协议反向代理网关**，将腾讯 C
 
 | 版本 | 变更 |
 |---|---|
+| v1.17.1（2026-11-29） | 修复 **11102「模型 id 不存在」不再换号白打全池**（吸收 misakano7545 issue #280，按本仓结构重做）：11102 此前与 11158 共用 `ErrModelBlocked`，但两者处置相反——11158 是账号类型级（换有权限的号真能成功，保留轮转 + 负缓存），11102 是模型 id 级（换遍同域一字不差）。原行为：客户端把 display name `DeepSeek-V4.1-Flash` 当 id 发（id 大小写敏感）时 `MaxRotate` 个号白打一遍（4.15s）、每号写一笔 11102 负缓存污染 state、末端还回「换个账号重试」的反向建议；修后 0.19s / `try=1` / 零负缓存。**关键边界**：模型目录按域分开，裸名默认走 cn 时 11102 正是跨域回退该接手的信号，故语义是「同域内换号无用、换域仍试一次」，两域都试过才终止（新增 `realmOverride` 钉住目标域，否则 `pickRealm` 每轮重算会落回原域）。错误提示语一并纠正：11102 点名「id 大小写敏感、display name 不算 id」并指向 `/v1/models`，11158 才给换号建议 |
 | v1.17.0（2026-11-14） | **代码基线换到 zx-yk `integrated` v1.16.30**（同源上游 `73a7560`，并入 96 个提交：出站形态对齐官方 5.9.3→5.11.3、TLS ClientHello 复刻、流式保活提前到首字节前、429 不吃换号预算、CN 对话主域回 `www.workbuddy.cn`、请求级错误不再解绑会话粘性、任务错峰与风控告警等）。**协议层改用 integrated 的 `/v1/responses` + `/v1/messages`**（与保活/粘性/预算/thinking 块已打通），本仓库自有的适配层退役。叠加 10 项跨分支移植：11140 风控连坐保护（命中即停手 + 多号被限则全池暂停）、摘掉漏进正文的 `<think:SUF>` 内联思考标签、接受上游「整条 message」帧（此前整帧被丢）、空 text 段补位（含「字符串被嗅探成 parts」）、入站请求体 64MiB 护栏、输出预算下限、非 deepseek 家族 reasoning 镜像、CN Kimi 工具 `$ref` 展开、6004 付费兄弟回退、11115 可修复重发 |
 | v1.16.1（2026-10-27） | 修复工具结果图片透传：/v1/responses 的 `function_call_output` 数组逐块分流（`input_image`/`input_image_url` → image_url 图片区块，文本转 text），/v1/messages 的 `tool_result` 图片块转 data URL 透传（此前丢弃）—— Codex/Claude Code 看图成本从百万 token/张级降到正常计量 |
 | v1.16.0（2026-10-25） | 修复 Responses / Anthropic 适配层**吞思维链与缓存计量**：/v1/messages 补 thinking 块（thinking_delta + signature 占位）与 `usage.cache_read/cache_creation_input_tokens`；/v1/responses 补 reasoning 输出项（受 `reasoning.summary` 控制）与 `output_tokens_details.reasoning_tokens`、`input_tokens_details.cached_tokens`；chat 路径本来就全、不动 |
