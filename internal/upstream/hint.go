@@ -74,7 +74,13 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 		// 指引客户端按 Retry-After 等待后重试（SDK 指数退避天然适配）。
 		return "upstream queue is full (6020/6021); this is a channel-level issue, not an account problem; every account was already tried, so retry after the Retry-After delay"
 	case ErrModelBlocked:
-		return "upstream has no such model on this backend; switch model or retry on another account"
+		// 11158「该账号类型无权使用该模型」：换到有权限的号仍可能成功，故给换号建议。
+		return "this account type is not allowed to use the model; retry on another account, or switch model"
+	case ErrModelMissing:
+		// 11102「该模型 id 上游不存在」：换号无用（换遍全池一字不差），只能换模型名。
+		// 点名「id 大小写敏感、display name 不算 id」——这是实测最常见的触发方式
+		// （客户端把 DeepSeek-V4.1-Flash 当 id 发）。可核对清单指 /v1/models。
+		return "upstream does not have this model id; retrying on another account will not help. model ids are case-sensitive and display names are not ids — check the exact id against /v1/models"
 	case ErrContentBlocked:
 		// 措辞不含 "upstream"：content_blocked 响应有不含上游字样的既有口径
 		// （handler_test 的泄漏守卫），hint 遵守同一口径。

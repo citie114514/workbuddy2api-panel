@@ -40,7 +40,8 @@ const (
 	ErrBadParams                     // 请求体解析失败（400 + Unmarshal chat params failed / 11101）→ 请求级错误：不罚号、不轮转，末端 400 透传原文
 	ErrAccountFault                  // 账号级授权/配额故障（11140 request illegal / 14017 trial not activated）→ 冷却轮换，不无限重试
 	ErrChannelRefused                // 11128 request illegal 通道校验失败（上游认为请求不是官方客户端发的）→ 不罚账号
-	ErrModelBlocked                  // 11102「该后端无此模型」→ (账号,模型) 负缓存避让，切模型/切账号
+	ErrModelBlocked                  // 11158「该账号类型无权使用该模型」→ (账号,模型) 负缓存避让，切到有权限的号
+	ErrModelMissing                  // 11102「该模型 id 在上游不存在」→ 请求级错误：不罚号、不轮转，末端 400 透传原文
 	ErrWafBlock                      // 403 + 非业务信封体（APISIX WAF 拦截页/空体）→ 账号软冷却 + 抖动退避
 	ErrPromptTooLong                 // 11115「prompt is too long」→ 请求级错误（上下文超限是请求的问题非账号的问题）：不罚号、不轮转，末端透传原文
 	ErrImageInvalid                  // 图片请求格式/数据无效 → 请求级错误：不罚号、不轮转，末端透传原文
@@ -68,6 +69,8 @@ func (k ErrKind) String() string {
 		return "bad_params"
 	case ErrModelBlocked:
 		return "model_blocked"
+	case ErrModelMissing:
+		return "model_missing"
 	case ErrWafBlock:
 		return "waf_block"
 	case ErrPromptTooLong:
@@ -468,6 +471,29 @@ func ModelBlockReasonFor(body string) string {
 	return ModelBlockReason
 }
 
+// IsModelMissing 报告 body 是否是「这个模型 id 在上游不存在」的确定性答复（11102）。
+//
+// 与 11158「该账号类型无权限」必须分开处置（issue #280）：
+//   - 11158 换个有权限的号**仍可能成功**（同模型在不同账号类型上权限不同），
+//     所以它该走 (账号,模型) 负缓存 + 换号；
+//   - 11102 是模型 id 层面的答复，换遍全池一字不差。实测：客户端把 display name
+//     「DeepSeek-V4.1-Flash」当 id 发（id 大小写敏感）时，三个号 4.1s 全部 11102；
+//     换成正确 id 立刻 200。此时轮转只是白打全池，还会给每个号写一笔 11102 负缓存，
+//     末端却回「换个账号重试」——反向建议。
+//
+// 判定建立在 IsModelBlocked 之上再排除 11158 形态，故与后者口径天然一致
+// （同样只认 400/404、同样只比对独立字段而不做整段子串匹配）。
+func IsModelMissing(status int, body string) bool {
+	if !IsModelBlocked(status, body) {
+		return false
+	}
+	code, msg := modelBlockFields(body)
+	if code == modelForbiddenCode || strings.Contains(strings.ToLower(msg), modelForbiddenMsgMarker) {
+		return false
+	}
+	return true
+}
+
 // modelBlockFields 提取顶层或 error 子对象中的业务 code 与消息。
 func modelBlockFields(body string) (code, msg string) {
 	var root map[string]any
@@ -704,10 +730,17 @@ func ParseRateReset(body string) (time.Time, bool) {
 // 模型繁忙之前：它按业务码给确定性分类，优先级必须高于 `status==429` 这类
 // 只看传输状态的兜底。
 func Classify(status int, body string) ErrKind {
-	// 11102「该后端无此模型」须最先判：它是「模型在后端不存在」的确定性答复，语义比
-	// 计费/限流都更具体——若不先判，msg 里的 "service info not found" 会被更宽的
+	// 11102「该模型 id 上游不存在」须最先判：它是「模型在上游不存在」的确定性答复，
+	// 语义比计费/限流都更具体——若不先判，msg 里的 "service info not found" 会被更宽的
 	// 4xx 兜底归为 ErrClient（只换号不避让），该坏号会留在池内反复被选中。
+	// 归**请求级**（ErrModelMissing）而不是 (账号,模型) 负缓存：模型 id 不存在时换遍
+	// 全池是同一句（实测三号 4.1s 一字不差），轮转只是白打号 + 给每个号刷负缓存。
 	// 只认 400/404（见 IsModelBlocked），429+11102 落下方 status==429 层走限流语义。
+	if IsModelMissing(status, body) {
+		return ErrModelMissing
+	}
+	// 11158「该账号类型无权使用该模型」保持 (账号,模型) 负缓存 + 换号：同模型在不同
+	// 账号类型上权限不同，换到有权限的号真能成功（见 IsModelMissing 注释的实测对照）。
 	if IsModelBlocked(status, body) {
 		return ErrModelBlocked
 	}
@@ -849,7 +882,8 @@ func Classify(status int, body string) ErrKind {
 		// 剩余来源是客户端 JSON 本身畸形——换了账号照样 400，不该罚号（白白冷却好号）。
 		// 归 ErrBadParams：不冷却/不熔断/不计错，且**不轮转**——11101 发生在上游解析
 		// 请求体阶段，还没走到模型路由，所以"不同账号可能有不同模型权限"其实是
-		// 11102（ErrModelBlocked）的理由，那里已有 (账号,模型) 负缓存避让。
+		// 11158（ErrModelBlocked）的理由，那里已有 (账号,模型) 负缓存避让；11102
+		// 则是请求级的 ErrModelMissing（换号无用），两者见 IsModelMissing 的对照。
 		if strings.Contains(body, badParamsMarkerMsg) || strings.Contains(body, badParamsMarkerCode) {
 			return ErrBadParams
 		}

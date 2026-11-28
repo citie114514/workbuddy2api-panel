@@ -728,6 +728,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 上游的越界口径是 prompt_tokens + 输出预留 > 模型窗口，预留取决于请求体有没有
 	// 显式 max_tokens；不带 max_tokens 的客户端会凭空背上模型默认预留而被顶成 400。
 	promptTooLongRepairs := 0
+	// realmCrossTried 11102 跨域重试只做一次：模型目录按域分开，同一个裸模型名可能
+	// 只在 global 有、cn 没有（实测 deepseek-v4.1-flash-sg）。11102 在**同域内**是
+	// 模型级答复（换号无用），但**跨域**仍值得再试一次——两个域都试过才终止。
+	realmCrossTried := false
+	// realmOverride 11102 跨域重试时钉住本轮要走的域（空 = 不干预）。
+	// 必须独立于 pickRealm：后者每轮都从 realm 重算，只删 tried 会让选号又落回原域。
+	realmOverride := ""
 
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
@@ -985,6 +992,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// pickRealm 本轮实际尝试的域（裸名时为 ""，即不限域）。提到循环作用域，
 		// 供下方 acct==nil 的模型付费回退判断使用：回退必须落在真正被阻塞的那个域上。
 		pickRealm := realm
+		// 11102 跨域重试：本轮被钉住的域优先（见 ErrModelMissing 分支）。
+		// 不这样做的话下一轮 pickRealm 又会回到 realm，选号落回原域，跨域形同没做。
+		if realmOverride != "" {
+			pickRealm = realmOverride
+		}
 		if acct == nil {
 			// 模型感知 + realm 感知选号：模型非空时启用 6004 模型级冷却豁免
 			// （healthyForModel），realm 谓词过滤跨域账号。
@@ -1301,6 +1313,41 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				}
 				downgraded := writeOpenAIErrorHint(w, http.StatusBadRequest, "bad_params", msg,
 					h.hintOf(upstream.ErrBadParams, string(respBody), bareModel, reqHasImage, uerr))
+				recordErrorOutcome(st, http.StatusBadRequest, downgraded)
+				return
+			}
+			// 11102「该模型 id 在上游不存在」：请求级错误，与 11115 / 图片无效 / 11101
+			// 同一哲学——同一 body 换同域的**其他账号**必然同样失败（实测三个 cn 号
+			// 4.1s 全部 11102），轮转只是白打号，还会给每个号写一笔 11102 负缓存污染
+			// 状态，末端却回「换个账号重试」这种反向建议。
+			//
+			// **但「换域」是另一回事**：上游的模型目录按域分开，同一个裸模型名可能
+			// 只在 global 有、cn 没有（实测 deepseek-v4.1-flash-sg 即如此）。裸名请求
+			// 默认按 cn 路由，此时 11102 恰恰是「该换到 global 再试」的信号——跨域
+			// 回退（issue #135）就是为此存在的。所以这里先让跨域重试跑完，只有
+			// **两个域都试过**才按请求级错误终止。
+			if kind == upstream.ErrModelMissing {
+				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				failKeepBinding()
+				// 还能换域再试：裸名请求 + 跨域回退开启 + 本轮尚未跨域过。
+				if crossRealm && !realmCrossTried && pickRealm != "" {
+					realmCrossTried = true
+					realmOverride = otherRealm(pickRealm)
+					delete(tried, acct.UID) // 换域是换账号集合，同域失败记录不该拦住另一域
+					log.Printf("INFO: [server] model missing in realm=%s, retry on %s (11102 is model-level; the catalog is per-realm): model=%s",
+						pickRealm, realmOverride, bareModel)
+					if !rotateBackoff(i, r.Context()) {
+						break
+					}
+					i--
+					continue
+				}
+				msg := string(respBody)
+				if strings.TrimSpace(msg) == "" {
+					msg = "upstream does not have this model id"
+				}
+				downgraded := writeOpenAIErrorHint(w, http.StatusBadRequest, "model_unavailable", msg,
+					h.hintOf(upstream.ErrModelMissing, string(respBody), bareModel, reqHasImage, uerr))
 				recordErrorOutcome(st, http.StatusBadRequest, downgraded)
 				return
 			}
@@ -1722,11 +1769,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusTooManyRequests
 			code = "model_busy"
 			msg = "model capacity is temporarily busy; retry after a short wait"
-		case upstream.ErrModelBlocked:
-			// 11102「该后端无此模型」：上游原文（下方统一透传）已经写清了原因，但
-			// code 此前停在默认的 no_healthy_account —— 那是"服务端过载"的语义，
-			// 客户端据此会不断重试（#81 里就是 503 → 客户端自动重试 5 次），而真正
-			// 该做的是换个模型。用 400 + 明确的 code 把不可重试的性质讲清楚。
+		case upstream.ErrModelMissing, upstream.ErrModelBlocked:
+			// 11102「该模型 id 上游不存在」：上游原文（下方统一透传）已经写清了原因，
+			// 换号无用（模型级，全池一字不差）；11158 是「该账号类型无权限」，也走
+			// 同一 code。两种情况都不该给 no_healthy_account —— 那是"服务端过载"的
+			// 语义，客户端据此会不断重试（#81 里就是 503 → 客户端自动重试 5 次），
+			// 而真正该做的是换个模型（11102）或换个有权限的号（11158）。
+			// 用 400 + 明确的 code 把不可重试的性质讲清楚。
 			code = "model_unavailable"
 			status = http.StatusBadRequest
 		}
@@ -2192,11 +2241,17 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 			reason = "11134 model unavailable"
 		}
 		h.cfg.Pool.CooldownModelBusy(uid, model, retryAfter, reason)
+	case upstream.ErrModelMissing:
+		// 11102「该模型 id 在上游不存在」：模型级而非账号级——换遍全池是同一句，
+		// 轮转只会白打号、并把每个号该模型刷进负缓存。零动作（不冷却/不熔断/
+		// 不 NoteError/不喂连败），终止轮转与 400 透传原文由 chatCompletions 的
+		// 请求级分支负责。
 	case upstream.ErrModelBlocked:
-		// 11102「该后端无此模型」/11158「该账号类型无此模型权限」：
+		// 11158「该账号类型无此模型权限」（不是 11102——那个走上面的请求级分支）：
 		// (账号, 模型) 负缓存避让。复用 modelCooldowns 机制（与 6004 同域），
 		// 选号侧 healthyForModel 对该账号自动避开该模型。
-		// 立即换号（本轮 continue），该账号该模型冷却，下次选号避开。
+		// 立即换号（本轮 continue），该账号该模型冷却，下次选号避开——换到有权限的
+		// 账号真能成功，故这里保留轮转。
 		h.cfg.Pool.BlockModelBackoff(uid, model, upstream.ModelBlockReasonFor(body))
 	default:
 		// 其余（ErrClient/ErrNone）：只换号不罚（防雪崩），不喂熔断。

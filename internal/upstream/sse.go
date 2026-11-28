@@ -52,8 +52,8 @@ func (e *FirstFrameRejected) Error() string {
 //
 // 排除项都是换号必然重撞同一堵墙的：6021 渠道队列满（ErrUpstreamBusy）、请求体
 // 畸形（ErrBadParams）、上下文超限（ErrPromptTooLong）、图片无效（ErrImageInvalid）、
-// 工具序列损坏（ErrToolSequence）。对它们否决只会把无效请求放大 N 倍打上游，
-// 还不如按原逻辑把上游原文透传给客户端。
+// 工具序列损坏（ErrToolSequence）、模型 id 上游不存在（ErrModelMissing）。
+// 对它们否决只会把无效请求放大 N 倍打上游，还不如按原逻辑把上游原文透传给客户端。
 func firstFrameRejectable(k ErrKind) bool {
 	switch k {
 	case ErrSoftRate, ErrAccountFault, ErrHardCredit, ErrServer, ErrModelBlocked, ErrSessionDead:
