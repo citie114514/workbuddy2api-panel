@@ -258,17 +258,22 @@ func (p *Pool) SetModelFallback(enabled bool, custom map[string]string) {
 
 // ModelFallbackTarget 返回模型级配额阻塞时的回退型号（同域裸名）与是否回退。
 //
-// 语义对齐官方客户端：免费额度型模型额度用尽后上游报 6004 模型级限流，客户端
-// 自动切到同名付费兄弟型号继续可用（global:deepseek-v4.1-flash → -sg，x0.00 →
-// x0.03）。解析顺序：
+// 通用机制：模型级**配额**阻塞（6004/6000/6008）时，改用一个等价的同域型号继续服务。
+// 解析顺序：
 //  1. 开关关闭 → 恒不回退；
 //  2. 自定义映射命中（键 "realm:model"）→ 用映射值；值空串或等于原模型 = 显式禁用；
 //  3. 内置规则：同域 "<model>-sg" 且上游目录确有该型号（modelRateOf 有倍率条目，
 //     不存在的型号不瞎撞）。
 //
+// 历史动机是「免费额度型模型额度用尽后切付费兄弟型号」（对齐官方客户端：
+// global:deepseek-v4.1-flash x0.00 → -sg x0.03）。**该场景已随上游计费调整消失**：
+// 现在 DeepSeek 系全部按积分倍率计费，没有 x0.00 档，内置 "-sg" 规则通常找不到目标
+// 因而不会触发。保留这套通道是因为它不绑定 -sg 命名——上游若再出现同类分层
+// （免费/付费、标准/加速），配一条 ModelFallback 映射即可，无需改代码。
+//
 // 调用方（server handler）拿到非空 target 后自行确认可服务性（ServableForModelRealm）
 // 并改写出站 body 的 model 字段。只在**配额**类阻塞上调用：瞬时容量窗口等一会儿就
-// 自愈，换付费型号是白花钱（由 ModelBlockStatus.QuotaOnly 区分）。
+// 自愈，换型号是白花钱（由 ModelBlockStatus.QuotaOnly 区分）。
 func (p *Pool) ModelFallbackTarget(realm, model string) (string, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

@@ -101,9 +101,7 @@
     "credit_floor": 100,
     "cross_domain_fallback": false,
     "model_fallback_enabled": true,
-    "model_fallback": {
-      "global:deepseek-v4.1-flash": "deepseek-v4.1-flash-sg"
-    }
+    "model_fallback": {}
   },
   "session_sticky": {
     "enabled": true,
