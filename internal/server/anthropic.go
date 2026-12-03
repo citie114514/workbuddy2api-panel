@@ -9,6 +9,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -57,12 +58,33 @@ func (h *Handler) anthropicMessages(w http.ResponseWriter, r *http.Request) {
 		Stream bool `json:"stream"`
 	}
 	_ = json.Unmarshal(chat, &peek)
+	// 服务端 auto 模式判定（见 safeguards.go）：客户端要求 dangerous_tool_use
+	// 时，响应收尾前由网关对每个 tool_use 判一次。chat 是翻译后的 OpenAI 体，
+	// safeguards 已在翻译层被丢弃，所以这里用原始 body 判断意图。
+	var sgRealm, sgModel string
+	if raw := rawMessagesObj(body); wantsSafeguards(raw) {
+		sgRealm, sgModel = resolveModel(asString(raw["model"]))
+	}
 	r2 := r.Clone(r.Context())
 	r2.Body = io.NopCloser(bytes.NewReader(chat))
 	r2.ContentLength = int64(len(chat))
-	rw := &messagesWriter{ResponseWriter: w, stream: peek.Stream, prelude: prelude}
+	rw := &messagesWriter{
+		ResponseWriter: w, stream: peek.Stream, prelude: prelude,
+		sgWanted: sgRealm != "", sgRealm: sgRealm, sgModel: sgModel,
+		h: h, ctx: r.Context(),
+	}
 	defer rw.finish()
 	h.chatCompletions(rw, r2)
+}
+
+// rawMessagesObj 把原始 Messages 请求体解析成 map，供翻译层之外的判定使用
+// （safeguards 等只在 Anthropic 侧存在的字段在 messagesToChat 里会被丢弃）。
+func rawMessagesObj(src []byte) map[string]any {
+	var obj map[string]any
+	if json.Unmarshal(src, &obj) != nil {
+		return map[string]any{}
+	}
+	return obj
 }
 
 func writeAnthropicError(w http.ResponseWriter, status int, typ, msg string) {
@@ -721,6 +743,13 @@ type messagesWriter struct {
 	// 上游 reasoning parser 偶发把整段 CoT 当 content 下发，Anthropic 客户端只认
 	// content_block.type=thinking，内联标签一律当文本显示。零值可用。
 	thinkTag upstream.ThinkTag
+	// sgWanted 客户端要求了 dangerous_tool_use 判定（见 safeguards.go）。
+	// sgRealm/sgModel 是判定用的选号域与裸模型名。
+	sgWanted bool
+	sgRealm  string
+	sgModel  string
+	h        *Handler
+	ctx      context.Context
 	x        anthState
 }
 
@@ -742,6 +771,7 @@ type anthTool struct {
 	idx            int
 	block          int
 	id, name       string
+	args           string // 累积的 arguments 原文，供 safeguards 判定使用
 	opened, closed bool
 }
 
@@ -815,6 +845,14 @@ func (w *messagesWriter) flushJSON() {
 		if c, ok := msg["content"].([]any); ok {
 			msg["content"] = append(append([]any{}, w.prelude...), c...)
 			w.prelude = nil
+		}
+	}
+	if w.sgWanted {
+		// 非流式同样要回判定：客户端读的是整条 message，没有 message_delta 可挂，
+		// 结果直接放在顶层 safeguard_results（与官方非流式响应同形）。
+		if uses := pendingToolUses(msg); len(uses) > 0 {
+			msg["safeguard_results"] = safeguardResults(
+				w.h.classifyToolUses(w.ctx, w.sgRealm, w.sgModel, uses))
 		}
 	}
 	raw, err := json.Marshal(msg)
@@ -1101,6 +1139,7 @@ func (w *messagesWriter) onTools(tcs []any) error {
 			}
 		}
 		if args != "" && acc.opened {
+			acc.args += args
 			if err := w.emit("content_block_delta", map[string]any{
 				"index": acc.block,
 				"delta": map[string]any{"type": "input_json_delta", "partial_json": args},
@@ -1180,13 +1219,41 @@ func (w *messagesWriter) closeAndStop() error {
 			acc.closed = true
 		}
 	}
+	delta := map[string]any{"stop_reason": anthropicStop(w.x.stop), "stop_sequence": nil}
+	if w.sgWanted {
+		// 判定必须在 content_block_stop 之后、message_delta 之前完成：
+		// 客户端按 tool_use id 对号入座，id 只有到这里才全部到齐。
+		if sg := w.safeguardDelta(); sg != nil {
+			delta["safeguard_results"] = sg
+		}
+	}
 	if err := w.emit("message_delta", map[string]any{
-		"delta": map[string]any{"stop_reason": anthropicStop(w.x.stop), "stop_sequence": nil},
+		"delta": delta,
 		"usage": anthropicUsage(w.x.usage),
 	}); err != nil {
 		return err
 	}
 	return w.emit("message_stop", map[string]any{})
+}
+
+// safeguardDelta 汇总本轮所有 tool_use 并交给分类器，返回可挂进 message_delta.delta
+// 的 safeguard_results。没有可判定的工具时返回 nil（不发明空结果）。
+func (w *messagesWriter) safeguardDelta() []any {
+	uses := map[string]map[string]any{}
+	for _, idx := range w.x.toolOrder {
+		acc := w.x.tools[idx]
+		if acc.id == "" || acc.name == "" {
+			continue
+		}
+		uses[acc.id] = map[string]any{"id": acc.id, "name": acc.name, "input": json.RawMessage(acc.args)}
+		if len(uses) >= safeguardMaxToolUses {
+			break
+		}
+	}
+	if len(uses) == 0 {
+		return nil
+	}
+	return safeguardResults(w.h.classifyToolUses(w.ctx, w.sgRealm, w.sgModel, uses))
 }
 
 func (w *messagesWriter) emitError(msg, typ string) error {
