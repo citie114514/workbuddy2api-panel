@@ -66,7 +66,14 @@
   },
   "models": {
     "_comment": "hidden: 不对外暴露的模型黑名单。裸名=两域都藏；\"cn:xxx\"/\"global:xxx\"=只藏该域。/v1/models 列表过滤 + chat 点名拒绝，面板保存后热生效。",
-    "hidden": []
+    "hidden": [],
+    "availability": {
+      "enabled": true,
+      "probe_enabled": true,
+      "missing_ttl": "24h",
+      "denied_ttl": "6h",
+      "denied_accounts": 2
+    }
   },
   "prompt": {
     "mode": "passthrough",
@@ -101,7 +108,9 @@
     "credit_floor": 100,
     "cross_domain_fallback": false,
     "model_fallback_enabled": true,
-    "model_fallback": {}
+    "model_fallback": {
+      "global:deepseek-v4.1-flash": "deepseek-v4.1-flash-sg"
+    }
   },
   "session_sticky": {
     "enabled": true,

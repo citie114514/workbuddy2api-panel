@@ -215,6 +215,30 @@ type Config struct {
 		// 生效点：GET /v1/models 列表过滤 + POST /v1/chat/completions 点名拒绝。
 		// 面板保存后经 livecfg 热生效，无需重启。
 		Hidden []string `json:"hidden"`
+		// Availability 模型/套餐可用性自动探测（internal/modelavail）的开关与调优。
+		// 台账从真实请求的模型级拒绝（11102 该域无此模型 / 11158 套餐无权）被动学习，
+		// 也可用 POST /model_probe 主动探活；判定不可用后 /v1/models 条目追加
+		// available=false（既有字段不动），chat 入口直接跳过、不再逐号白打。
+		// 段内任一字段缺省走默认值（Enabled/ProbeEnabled 缺省 true）。
+		// 面板保存后热生效（saveConfig 调 Registry.Configure），无需重启。
+		Availability struct {
+			// Enabled 总开关（默认 true）。false = 完全回到引入本机制前的行为：
+			// 不观测、不追加字段、不跳过请求，/model_probe 返回 403 disabled。
+			Enabled bool `json:"enabled"`
+			// ProbeEnabled 主动探活端点 POST /model_probe 开关（默认 true）。
+			// false 只关主动探活（不主动打上游），被动观测照常。
+			ProbeEnabled bool `json:"probe_enabled"`
+			// MissingTTL 11102（该域无此模型）判定的有效期（默认 "24h"）。
+			// 11102 是模型 id 层面的稳定答复，给长窗；到期复验。
+			MissingTTL string `json:"missing_ttl"`
+			// DeniedTTL 11158（账号套餐无权）判定的有效期（默认 "6h"）。
+			// 套餐权限可能随官方免费计划调整而恢复，窗口比 11102 短。
+			DeniedTTL string `json:"denied_ttl"`
+			// DeniedAccounts 多少个**不同账号**在 11158 上命中才升级为池级
+			// 「套餐无权」不可用（默认 2）。单号命中可能只是该号套餐差异，
+			// 换到有权限的号仍能成功；设 1 = 单次命中即判不可用。
+			DeniedAccounts int `json:"denied_accounts"`
+		} `json:"availability"`
 	} `json:"models"`
 
 	Prompt struct {
@@ -298,20 +322,20 @@ type Config struct {
 		// ModelFallbackEnabled 模型付费回退开关，默认 true。
 		//
 		// 语义：模型级**配额**阻塞（6004/6000/6008）时，改用同域的等价/付费兄弟型号
-		// 重选一次，计费按回退型号的真实倍率。内置规则 = 同域 "<model>-sg" 且上游目录
-		// 确有该型号；显式映射可覆盖/扩展。
+		// 重选一次，计费按回退型号的真实倍率。回退目标的来源按优先级：
+		//  1. 本配置 model_fallback 的显式映射（最高优先，可覆盖/禁用）；
+		//  2. 上游 /v3/config ModelRateLimitCap.lines 声明的 freeId→paidId
+		//     （官方客户端撞免费额度上限后自动切的付费兄弟，机器可读、自动跟随）；
+		//  3. 内置 "-sg" 后缀规则（仅在上游未声明时才兜底，且要求目录里有该型号）。
 		//
-		// 原始动机是「免费额度型模型额度用尽后自动切付费兄弟型号」（对齐官方客户端：
-		// global:deepseek-v4.1-flash x0.00 → -sg x0.03）。**该场景已随上游计费调整
-		// 消失**——现在 DeepSeek 系模型全部按积分倍率计费，不再有 x0.00 的免费额度型，
-		// 因此内置 "-sg" 规则在实际目录里通常找不到目标，本开关不会触发。
-		//
-		// 保留而不删的理由：这套机制是通用的「模型级配额阻塞 → 换等价型号」通道，
-		// 不绑定 -sg 命名；上游若再出现同类分层（免费/付费、标准/加速），配一条
-		// ModelFallback 映射即可生效，不必重写代码。默认开启但无映射时零行为。
+		// 场景会随上游计费政策反复：免费额度型模型（如 global:deepseek-v4.1-flash
+		// x0.00）额度耗尽后报 6004 模型级限流，官方客户端自动切付费兄弟
+		// （deepseek-v4.1-flash-sg x0.03）继续用；该免费档一度消失、后来又回归。
+		// 因此本机制不把任何一版计费状态写死：以每次目录刷新拿到的上游声明为准，
+		// 声明在回退就在。默认开启。
 		ModelFallbackEnabled bool `json:"model_fallback_enabled"`
 		// ModelFallback 自定义回退映射（键 "realm:model"，值同域目标裸模型名），
-		// 优先于内置 "-sg" 规则；值为空串或等于原模型 = 显式禁用该模型的回退。
+		// 优先于上游声明与内置 "-sg" 规则；值为空串或等于原模型 = 显式禁用该模型的回退。
 		ModelFallback map[string]string `json:"model_fallback"`
 	} `json:"pool"`
 
@@ -341,6 +365,9 @@ type Config struct {
 	ServerReadTimeoutDur time.Duration `json:"-"`
 	// ServerShutdownTimeoutDur 解析后的优雅关停窗口；0 = 立即退出。
 	ServerShutdownTimeoutDur time.Duration `json:"-"`
+	// AvailabilityMissingTTL / AvailabilityDeniedTTL 解析后的可用性台账有效期。
+	AvailabilityMissingTTL time.Duration `json:"-"`
+	AvailabilityDeniedTTL  time.Duration `json:"-"`
 }
 
 // Default 默认配置。
@@ -424,6 +451,13 @@ func Default() *Config {
 	// 模型付费回退默认开启（对齐官方客户端：免费额度用尽自动切付费兄弟型号）。
 	// 键缺席时保留 true，显式 false 才关。
 	c.Pool.ModelFallbackEnabled = true
+	// 模型/套餐可用性自动探测默认开启（与引入时行为一致）；缺键时保留 true，
+	// 显式 false 才关。TTL 与阈值给推荐值，配置段内可逐项覆盖。
+	c.Models.Availability.Enabled = true
+	c.Models.Availability.ProbeEnabled = true
+	c.Models.Availability.MissingTTL = "24h"
+	c.Models.Availability.DeniedTTL = "6h"
+	c.Models.Availability.DeniedAccounts = 2
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
@@ -689,6 +723,29 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionGCInterval, err = time.ParseDuration(c.SessionSticky.GCInterval); err != nil {
 		return fmt.Errorf("session_sticky.gc_interval: %w", err)
+	}
+	// 模型可用性台账（models.availability）：空串回落默认，"0"/负值无意义（不是
+	// 关停语义——关停用 enabled=false），拼写错 fail fast 而不是静默用默认值。
+	if c.Models.Availability.MissingTTL == "" {
+		c.Models.Availability.MissingTTL = "24h"
+	}
+	if c.AvailabilityMissingTTL, err = time.ParseDuration(c.Models.Availability.MissingTTL); err != nil {
+		return fmt.Errorf("models.availability.missing_ttl: %w", err)
+	}
+	if c.AvailabilityMissingTTL <= 0 {
+		return fmt.Errorf("models.availability.missing_ttl: 必须为正时长（关停请用 enabled=false）")
+	}
+	if c.Models.Availability.DeniedTTL == "" {
+		c.Models.Availability.DeniedTTL = "6h"
+	}
+	if c.AvailabilityDeniedTTL, err = time.ParseDuration(c.Models.Availability.DeniedTTL); err != nil {
+		return fmt.Errorf("models.availability.denied_ttl: %w", err)
+	}
+	if c.AvailabilityDeniedTTL <= 0 {
+		return fmt.Errorf("models.availability.denied_ttl: 必须为正时长（关停请用 enabled=false）")
+	}
+	if c.Models.Availability.DeniedAccounts <= 0 {
+		c.Models.Availability.DeniedAccounts = 2
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {

@@ -927,6 +927,18 @@ type Client struct {
 	// modelRates 缓存各模型当前生效积分倍率（规范化数值，如 "0.5"）。
 	// 与 efforts 共用 realm 分层和锁；每次成功刷新模型目录时整体替换对应域。
 	modelRates map[string]map[string]string
+	// modelPaidTwin 缓存上游声明的「免费额度型 → 付费兄弟型号」映射
+	// （freeId → paidId，来自 /v3/config productFeaturesConfig.ModelRateLimitCap.lines）。
+	//
+	// 这是官方客户端「免费额度撞顶后自动切付费档」的**机器可读**依据：客户端把
+	// paidId 并进 freeId 那一行菜单，额度用尽即切过去继续服务。网关此前用
+	// 「模型名 + -sg 后缀」猜这个关系（ModelFallbackTarget 的内置规则），而上游
+	// 并不保证命名规律——CN 侧 freeId=hy3 的付费兄弟是 hy3-x，与 -sg 无关。
+	// 改为直接采信上游声明后，两域、任意命名都能对上。
+	//
+	// 与 efforts/modelRates 共用 realm 分层与锁：每次成功刷新目录整体替换对应域，
+	// 空桶 = 该域没有声明（不是「没有兄弟型号」，而是「上游没说」，调用方回落旧规则）。
+	modelPaidTwin map[string]map[string]string
 
 	// globalModels 缓存 global 模型名目录探测结果（成功 ∩ 静态 overlay；
 	// 1h TTL + 5min 负缓存），见 global_models.go。按实例持有，测试新建 Client 即隔离。
@@ -1876,15 +1888,18 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 	return out, nil
 }
 
-// fetchV3Models 单路探测 /v3/config（IDE UA 完整能力版，见 codeBuddyIDEUA）。
+// fetchV3Models 单路探测 /v3/config（真机桌面 UA，见 v3CatalogUA）。
 // v3 面取全量 models（不按 agents[cli] 过滤，与 global 探测口径一致），按同一
 // nonChatModel 规则剔除非对话条目（selected 会选模型报 code=11102）。
 // 失败返回错误（调用方降级为仅企业端点）。
 func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
-	byID, err := c.fetchV3ConfigModelMap(a, codeBuddyIDEUA)
+	byID, twins, err := c.fetchV3ConfigModelMap(a, c.v3CatalogUA(a))
 	if err != nil {
 		return nil, err
 	}
+	// 付费兄弟声明（ModelRateLimitCap.lines）顺手落桶：目录成功刷新就整体替换，
+	// 供 pool.ModelFallbackTarget 的「配额阻塞 → 换等价型号」用上游权威配对。
+	c.storePaidTwin(a.Realm(), twins)
 	out := make([]ModelInfo, 0, len(byID))
 	for _, mi := range byID {
 		if nonChatModel(mi.ID, mi.MaxTokens, mi.Tags) {
@@ -2123,6 +2138,93 @@ func (c *Client) ModelRate(realm, model string) string {
 	return c.modelRates[realmKey(realm)][model]
 }
 
+// storePaidTwin 按 realm 整体替换「免费额度型 → 付费兄弟型号」映射（freeId → paidId）。
+//
+// 数据源是 /v3/config productFeaturesConfig.ModelRateLimitCap.lines——官方客户端据此
+// 在免费额度撞顶后切付费档，是这件事唯一的机器可读依据。目录刷新即整体替换，
+// 空桶 = 上游这次没声明（调用方回落旧的后缀规则，不臆造）。
+func (c *Client) storePaidTwin(realm string, twins map[string]string) {
+	c.effortsMu.Lock()
+	defer c.effortsMu.Unlock()
+	if c.modelPaidTwin == nil {
+		c.modelPaidTwin = make(map[string]map[string]string)
+	}
+	c.modelPaidTwin[realmKey(realm)] = twins
+}
+
+// PaidTwin 返回上游声明的付费兄弟型号（freeId → paidId）；未声明返回空串。
+//
+// 与 ModelRate 同口径：按 realm 分桶、目录刷新整体替换、未知即空（不猜）。
+// 消费方是 pool.ModelFallbackTarget 的内置规则——优先用它，其次才回落到
+// 「模型名 + -sg」的后缀猜测（后者只在上游没声明时兜底）。
+func (c *Client) PaidTwin(realm, model string) string {
+	if c == nil || model == "" {
+		return ""
+	}
+	c.effortsMu.RLock()
+	defer c.effortsMu.RUnlock()
+	return c.modelPaidTwin[realmKey(realm)][model]
+}
+
+// mergePaidTwin 把一批付费兄弟声明并入该域现有桶（**不**清空既有条目）。
+//
+// 为什么与 storePaidTwin 分开：global 目录是三路 UA 并发探测后合并的，每路各自
+// 调用本方法——若用整体替换，后到的一路会把先到那一路独有的配对抹掉。CN 侧是
+// 单路探测，用 storePaidTwin 整体替换（语义更干净：上游这轮没声明就清掉）。
+//
+// 代价是配对可能比上游声明「陈旧」：上游撤掉某条 lines 后我们仍留着它。这是可接受
+// 的——消费方 pool.ModelFallbackTarget 还会用目录倍率确认目标型号真实存在，
+// 已下架的兄弟型号撞不到就自然失效，不会把请求引到不存在的 id 上。
+func (c *Client) mergePaidTwin(realm string, twins map[string]string) {
+	if len(twins) == 0 {
+		return
+	}
+	c.effortsMu.Lock()
+	defer c.effortsMu.Unlock()
+	if c.modelPaidTwin == nil {
+		c.modelPaidTwin = make(map[string]map[string]string)
+	}
+	k := realmKey(realm)
+	if c.modelPaidTwin[k] == nil {
+		c.modelPaidTwin[k] = make(map[string]string, len(twins))
+	}
+	for free, paid := range twins {
+		c.modelPaidTwin[k][free] = paid
+	}
+}
+
+// v3RateLimitLine /v3/config productFeaturesConfig.ModelRateLimitCap.lines 单条：
+// 免费额度型模型（freeId）与它的付费兄弟型号（paidId）。
+//
+// 官方客户端把这两个 id 合并成**一行菜单**：平时用 freeId，免费额度撞顶后自动切
+// paidId 继续服务（CN 实测 hy3 → hy3-x，INTL 实测 deepseek-v4.1-flash →
+// deepseek-v4.1-flash-sg）。网关此前只靠自己猜 "-sg" 后缀还原这条关系，
+// 于是 CN 的 hy3 → hy3-x 这种不按 -sg 命名的配对永远匹配不上。
+type v3RateLimitLine struct {
+	FreeID string `json:"freeId"`
+	PaidID string `json:"paidId"`
+}
+
+// paidTwinMap 把 ModelRateLimitCap.lines 折成 freeId → paidId 映射。
+// 空 id / 自指的条目丢弃（上游下发不完整时不留噪声）。
+func paidTwinMap(lines []v3RateLimitLine) map[string]string {
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(lines))
+	for _, ln := range lines {
+		free, paid := strings.TrimSpace(ln.FreeID), strings.TrimSpace(ln.PaidID)
+		if free == "" || paid == "" || free == paid {
+			continue
+		}
+		out[free] = paid
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // GlobalEffortSnapshot 导出 global 域 effort 能力缓存（探测下发 ∪ 静态兜底合并后的桶），
 // 供 /v1/models 输出 reasoning_supported_efforts / reasoning_default_effort。
 // 返回副本；桶未填充（无 global 账号或从未探测）→ nil（调用方回落静态兜底表）。
@@ -2148,12 +2250,16 @@ func v3ConfigDomain(a *auth.Auth, chatBase string) string {
 
 // fetchV3ConfigModelMap 拉官方 IDE 配置目录，按模型 id 建能力表。
 // 该端点对 UA 敏感：必须带 CodeBuddy/CodeBuddyIDE 版本，否则 400 code=12403。
-// ua 为该次请求的 User-Agent；空串等价 codeBuddyIDEUA。该端点对 UA 敏感且**不同 UA 下发
+// ua 为该次请求的 User-Agent；空串等价 v3CatalogUA(a)（真机桌面 UA）。该端点对 UA 敏感且**不同 UA 下发
 // 不同模型集合**（见 codeBuddyCLIUA 注释），global 探测据此并发两路取并集。
-func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]ModelInfo, error) {
+//
+// 第二个返回值是同一份响应里的「免费额度型 → 付费兄弟型号」映射
+// （productFeaturesConfig.ModelRateLimitCap.lines，freeId → paidId）；
+// 上游没下发时为 nil（调用方据此判断「没声明」而不是「没有兄弟型号」）。
+func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]ModelInfo, map[string]string, error) {
 	req, err := http.NewRequest(http.MethodGet, c.chatBase(a)+"/v3/config", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
@@ -2165,22 +2271,22 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 	req.Header.Set("X-Domain", v3ConfigDomain(a, c.chatBase(a)))
 	req.Header.Set("X-Product", "SaaS")
 	if ua == "" {
-		ua = codeBuddyIDEUA
+		ua = c.v3CatalogUA(a)
 	}
 	req.Header.Set("User-Agent", ua)
 	c.injectCodeBuddyRequest(req)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		// 读失败 → 传输层错误：半截 body 不进解析（不罚号）。
-		return nil, fmt.Errorf("read body: %w", err)
+		return nil, nil, fmt.Errorf("read body: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("v3/config status %d: %s", resp.StatusCode, truncate(string(raw), 120))
+		return nil, nil, fmt.Errorf("v3/config status %d: %s", resp.StatusCode, truncate(string(raw), 120))
 	}
 	var env struct {
 		Code int `json:"code"`
@@ -2196,15 +2302,22 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 						TargetModelID string `json:"targetModelId"`
 					} `json:"banners"`
 				} `json:"ModelTrialBanner"`
+				// ModelRateLimitCap 免费额度型模型的付费兄弟声明（见 v3RateLimitLine）：
+				// 官方客户端据此在免费额度撞顶后自动切付费档，是「模型级配额阻塞 →
+				// 换等价型号」唯一的上游权威依据。此前完全不解析，于是
+				// pool.ModelFallbackTarget 只能靠 "-sg" 后缀猜配对。
+				ModelRateLimitCap struct {
+					Lines []v3RateLimitLine `json:"lines"`
+				} `json:"ModelRateLimitCap"`
 			} `json:"productFeaturesConfig"`
 			ModelPromotions []v3ModelPromotion `json:"modelPromotions"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("v3/config parse: %w", err)
+		return nil, nil, fmt.Errorf("v3/config parse: %w", err)
 	}
 	if env.Code != 0 {
-		return nil, fmt.Errorf("v3/config code=%d", env.Code)
+		return nil, nil, fmt.Errorf("v3/config code=%d", env.Code)
 	}
 	out := make(map[string]ModelInfo, len(env.Data.Models))
 	for _, m := range env.Data.Models {
@@ -2248,9 +2361,9 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 	applyModelPromotions(out, env.Data.ModelPromotions)
 
 	if len(out) == 0 {
-		return nil, fmt.Errorf("v3/config returned empty models")
+		return nil, nil, fmt.Errorf("v3/config returned empty models")
 	}
-	return out, nil
+	return out, paidTwinMap(env.Data.ProductFeaturesConfig.ModelRateLimitCap.Lines), nil
 }
 
 // UserResource 查询账号积分余额与总额度（所有套餐聚合）。remain 负值钳 0；

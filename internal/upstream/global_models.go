@@ -182,10 +182,16 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 		ch := make(chan probeResult, 1)
 		go func() {
 			// chatBase 已按 realm 切 global base。
-			byID, perr := c.fetchV3ConfigModelMap(a, ua)
+			byID, twins, perr := c.fetchV3ConfigModelMap(a, ua)
 			if perr != nil {
 				ch <- probeResult{err: perr}
 				return
+			}
+			// 付费兄弟声明（ModelRateLimitCap.lines）与模型表同源同响应：任何一路
+			// 拿到就落桶（三路 UA 下发的模型集合不同，配对关系也可能只在某一路里）。
+			// 只写不覆盖空值：先到的非空声明即生效，避免后一路没下发把已有配对清掉。
+			if len(twins) > 0 {
+				c.mergePaidTwin(a.Realm(), twins)
 			}
 			ids := make([]string, 0, len(byID))
 			outInfos := make([]ModelInfo, 0, len(byID))

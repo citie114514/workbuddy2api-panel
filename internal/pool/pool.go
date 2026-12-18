@@ -82,6 +82,14 @@ type Pool struct {
 	// modelFallbackCustom 自定义回退映射（"realm:model" → 同域目标裸模型名），
 	// 优先于内置 "-sg" 规则；值空串/等于原模型 = 显式禁用该模型回退。
 	modelFallbackCustom map[string]string
+	// paidTwinOf 查上游 /v3/config ModelRateLimitCap.lines 声明的「免费额度型 →
+	// 付费兄弟型号」（freeId → paidId）。由 main 用 upstream.Client.PaidTwin 装配；
+	// nil = 无声明来源，回落旧的 "-sg" 后缀规则。
+	//
+	// 这是对齐官方客户端行为的**机器可读**依据：官方客户端把 freeId/paidId 并成
+	// 一行菜单，免费额度撞顶后自动切 paidId（CN hy3 → hy3-x、INTL
+	// deepseek-v4.1-flash → deepseek-v4.1-flash-sg）。不依赖命名推测。
+	paidTwinOf func(realm, model string) string
 	// maxInFlight 单账号最大在途请求数；0 = 不限（租约关闭）。
 	maxInFlight int
 	// maxInFlightGlobal global 域单账号在途上限分档（WAF 403 修复 P1-1：global 域
@@ -248,12 +256,22 @@ func (p *Pool) CrossDomainFallback() bool {
 
 // SetModelFallback 注入模型付费回退配置：开关 + 自定义映射。
 // main 从 config 解析后调用，配置热更走同一条路径（与 SetCrossDomainFallback 同风格）。
-// custom 为 nil/空 = 只用内置 "-sg" 规则。
+// custom 为 nil/空 = 只用上游声明（PaidTwin）与内置 "-sg" 规则。
 func (p *Pool) SetModelFallback(enabled bool, custom map[string]string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.modelFallbackEnabled = enabled
 	p.modelFallbackCustom = custom
+}
+
+// SetPaidTwinOf 注入「免费额度型 → 付费兄弟型号」查表（main 用
+// upstream.Client.PaidTwin 装配；nil = 清除注入）。数据源是上游 /v3/config 的
+// productFeaturesConfig.ModelRateLimitCap.lines——官方客户端撞免费额度上限后
+// 自动切付费档所依据的那张表。
+func (p *Pool) SetPaidTwinOf(fn func(realm, model string) string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.paidTwinOf = fn
 }
 
 // ModelFallbackTarget 返回模型级配额阻塞时的回退型号（同域裸名）与是否回退。
@@ -262,14 +280,17 @@ func (p *Pool) SetModelFallback(enabled bool, custom map[string]string) {
 // 解析顺序：
 //  1. 开关关闭 → 恒不回退；
 //  2. 自定义映射命中（键 "realm:model"）→ 用映射值；值空串或等于原模型 = 显式禁用；
-//  3. 内置规则：同域 "<model>-sg" 且上游目录确有该型号（modelRateOf 有倍率条目，
-//     不存在的型号不瞎撞）。
+//  3. 上游声明：该 (域, 模型) 在 /v3/config ModelRateLimitCap.lines 里有 paidId
+//     （freeId → paidId，官方客户端撞免费额度上限后自动切过去的那一档）。
+//     这是唯一机器可读的权威配对，两域、任意命名都适用（CN hy3 → hy3-x、
+//     INTL deepseek-v4.1-flash → deepseek-v4.1-flash-sg）。
+//  4. 内置规则：同域 "<model>-sg" 且上游目录确有该型号（modelRateOf 有倍率条目，
+//     不存在的型号不瞎撞）。这一条只在上游没有下发 ModelRateLimitCap 时兜底。
 //
-// 历史动机是「免费额度型模型额度用尽后切付费兄弟型号」（对齐官方客户端：
-// global:deepseek-v4.1-flash x0.00 → -sg x0.03）。**该场景已随上游计费调整消失**：
-// 现在 DeepSeek 系全部按积分倍率计费，没有 x0.00 档，内置 "-sg" 规则通常找不到目标
-// 因而不会触发。保留这套通道是因为它不绑定 -sg 命名——上游若再出现同类分层
-// （免费/付费、标准/加速），配一条 ModelFallback 映射即可，无需改代码。
+// 动机是「免费额度型模型额度用尽后切付费兄弟型号」（对齐官方客户端：
+// global:deepseek-v4.1-flash x0.00 → deepseek-v4.1-flash-sg x0.03）。上游计费政策
+// 会反复：免费档一度消失，后来又回归。因此这里不再把「免费档消失」写死为
+// 结论，而是始终以上游当时的声明为准——声明在，回退就在，无需人工改配置。
 //
 // 调用方（server handler）拿到非空 target 后自行确认可服务性（ServableForModelRealm）
 // 并改写出站 body 的 model 字段。只在**配额**类阻塞上调用：瞬时容量窗口等一会儿就
@@ -285,6 +306,11 @@ func (p *Pool) ModelFallbackTarget(realm, model string) (string, bool) {
 			return "", false
 		}
 		return t, true
+	}
+	if p.paidTwinOf != nil {
+		if t := p.paidTwinOf(realm, model); t != "" && t != model {
+			return t, true
+		}
 	}
 	fb := model + "-sg"
 	if fb == model || p.modelRateOf == nil {

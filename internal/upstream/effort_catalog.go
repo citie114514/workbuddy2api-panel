@@ -23,9 +23,9 @@ type effortCap struct {
 // cnEffortFallback CN / CodeBuddy 面静态兜底表。
 // 三档模型 defaultEffort 均为 high（product.ts CODEBUDDY_FALLBACK_MODELS 逐条 defaultReasoningEffort）。
 var cnEffortFallback = map[string]effortCap{
-	"deepseek-v4-flash":   {efforts: []string{"low", "high", "max"}},
+	"deepseek-v4-flash":   {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
 	"deepseek-v4.1-flash": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
-	"deepseek-v4-pro":     {efforts: []string{"low", "high", "xhigh"}, defaultEffort: "high"},
+	"deepseek-v4-pro":     {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
 	"hy4-preview":         {efforts: []string{"high"}, defaultEffort: "high"},
 	"hy4-preview-x":       {efforts: []string{"high"}},
 	"hy3":                 {efforts: []string{"low", "high"}, defaultEffort: "high"},
@@ -35,34 +35,47 @@ var cnEffortFallback = map[string]effortCap{
 	"glm-5.2":             {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
 	"glm-5.1":             {efforts: []string{"medium"}},
 	"glm-5v-turbo":        {efforts: []string{"medium"}},
-	"kimi-k3-1":           {efforts: []string{"medium"}},
+	"kimi-k3-1":           {efforts: []string{"low", "high", "xhigh"}},
 	"kimi-k2.7":           {efforts: []string{"medium"}},
 	"kimi-k2.6":           {efforts: []string{"medium"}},
 	"minimax-m3":          {efforts: []string{"medium"}},
 }
 
 // globalEffortFallback global / WorkBuddy 国际版面静态兜底表。
-// 注意 deepseek-v4.1-flash 在国际版**只有 ['high']**（product.ts:190 实测 IDE 缓存），
-// 与 CN 面的三档刻意不同——往 WorkBuddy 上游发 low/max 是非法参数 400。
+// 2026-12 复核（对齐官方目录实测）：global 侧在架的是 hy4-preview（不再是已下架的
+// hy4-preview-f）；deepseek-v4.1-flash 不再是「只有 high」——目录明确下发
+// [low, high, max]，旧静态表写 ["high"] 会把合法的 low/max 强降成 high（档位失真）；
+// hy3 在 global 也是 low/high；hy4-preview 只支持 high。
 var globalEffortFallback = map[string]effortCap{
-	"fast-model":          {efforts: []string{"medium"}},
-	"balanced-model":      {efforts: []string{"medium"}},
-	"primary-model":       {efforts: []string{"high"}},
-	"hy4-preview-f":       {efforts: []string{"high"}, defaultEffort: "high"},
-	"hy3":                 {efforts: []string{"low", "high"}, defaultEffort: "high"},
-	"deepseek-v4.1-flash": {efforts: []string{"high"}},
-	"gpt-6-astra":         {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
-	"gpt-5.6-sol":         {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
-	"gpt-5.6-terra":       {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
-	"gpt-5.6-luna":        {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
-	"gpt-5.5":             {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
-	"gpt-5.4":             {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
-	"gpt-5.3-codex":       {efforts: []string{"medium"}},
-	"gemini-3.5-flash":    {efforts: []string{"medium"}},
-	"glm-5.3":             {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
-	"glm-5.2":             {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
-	"kimi-k3":             {efforts: []string{"medium"}},
-	"kimi-k2.6":           {efforts: []string{"medium"}},
+	"fast-model":              {efforts: []string{"medium"}},
+	"balanced-model":          {efforts: []string{"medium"}},
+	"primary-model":           {efforts: []string{"high"}},
+	"hy4-preview":             {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4-preview-f":           {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy3":                     {efforts: []string{"low", "high"}, defaultEffort: "high"},
+	"deepseek-v4.1-flash":     {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"deepseek-v4.1-flash-sg":  {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"glm-5.3-flash":           {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"kimi-k3.1-pro":           {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"kimi-k3.1-pro-highspeed": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"grok-4.7":                {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
+	"gpt-6-sol":               {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
+	"gpt-6-luna":              {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
+	"gpt-6.1-sol":             {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
+	"gemini-3.8-flash":        {efforts: []string{"low", "medium", "high"}, defaultEffort: "medium"},
+	"minimax-m3.1-flash":      {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "max"},
+	"gpt-6-astra":             {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
+	"gpt-5.6-sol":             {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
+	"gpt-5.6-terra":           {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
+	"gpt-5.6-luna":            {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
+	"gpt-5.5":                 {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
+	"gpt-5.4":                 {efforts: []string{"low", "medium", "high", "xhigh"}, defaultEffort: "high"},
+	"gpt-5.3-codex":           {efforts: []string{"medium"}},
+	"gemini-3.5-flash":        {efforts: []string{"medium"}},
+	"glm-5.3":                 {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"glm-5.2":                 {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
+	"kimi-k3":                 {efforts: []string{"medium"}},
+	"kimi-k2.6":               {efforts: []string{"medium"}},
 }
 
 // staticEffortCap 按 realm 取静态兜底条目；未命中返回 zero effortCap（efforts=nil）。

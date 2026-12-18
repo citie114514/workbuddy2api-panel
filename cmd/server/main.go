@@ -21,6 +21,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/redisstore"
@@ -153,6 +154,9 @@ func main() {
 	// （kimi-k3-1 实案：全池无观测 → 保底全放行 → 两笔打穿并硬冷却到次日 04:00）。
 	// 位于 up 装配之后：倍率表由探测下发，闭包每次调用读实时快照。
 	p.SetModelRateOf(func(realm, model string) string { return up.ModelRate(realm, model) })
+	// 免费额度型 → 付费兄弟型号（/v3/config ModelRateLimitCap.lines 的 freeId→paidId）。
+	// 配额阻塞回退（ModelFallbackTarget）优先采信这份上游声明，不再只靠 "-sg" 后缀猜。
+	p.SetPaidTwinOf(func(realm, model string) string { return up.PaidTwin(realm, model) })
 
 	// 短 RPC 总时长上限（refresh/checkin/balance/FetchModels），语义不变。
 	up.HTTP.Timeout = time.Duration(cfg.Upstream.TimeoutSeconds) * time.Second
@@ -278,6 +282,16 @@ func main() {
 		RecordClientInfo:     cfg.Logging.RequestClientInfo,
 		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
 	})
+	// 模型/套餐可用性自动探测台账（models.availability，开关与 TTL/阈值均可配）。
+	// 先按启动配置装配；面板保存时也走同一对象热更新（saveConfig → Configure）。
+	avail := modelavail.New(cfg.AvailabilityMissingTTL, cfg.AvailabilityDeniedTTL, cfg.Models.Availability.DeniedAccounts)
+	avail.Configure(cfg.Models.Availability.Enabled, cfg.Models.Availability.ProbeEnabled,
+		cfg.AvailabilityMissingTTL, cfg.AvailabilityDeniedTTL, cfg.Models.Availability.DeniedAccounts)
+	if !cfg.Models.Availability.Enabled {
+		log.Printf("model availability ledger disabled (models.availability.enabled=false)")
+	} else if !cfg.Models.Availability.ProbeEnabled {
+		log.Printf("model availability ledger enabled; POST /model_probe disabled (models.availability.probe_enabled=false)")
+	}
 	// 用量记录器：与 state 文件同目录，随 state_file 配置一起搬移。
 	// datapath 由 state 文件路径推出，避免再加一个配置项。
 	usagePath := usagePathFor(cfg.StateFile)
@@ -330,7 +344,7 @@ func main() {
 			return Load(*cfgPath)
 		},
 		SaveConfig: func(raw []byte) ([]string, error) {
-			return saveConfig(raw, *cfgPath, live, p, up, sch)
+			return saveConfig(raw, *cfgPath, live, p, up, sch, avail)
 		},
 		// 积分历史账本（只读展示；写入由上面的余额观察者完成）。
 		CreditHistory: creditHist,
@@ -359,6 +373,7 @@ func main() {
 	h := server.NewHandler(server.Config{
 		Pool:               p,
 		Upstream:           up,
+		ModelAvailability:  avail,
 		APIKey:             cfg.APIKey,
 		Session:            sessRouter,
 		StickyCount:        sessCount,
@@ -504,7 +519,7 @@ func panelListenPath(listen string) string {
 // 落盘用"先写 tmp 再 rename"原子替换，且优先保留磁盘上的原始 JSON 结构（只改
 // 面板表单覆盖到的键），避免把用户手写的注释性字段/未知键洗掉——这里直接整体
 // 序列化校验后的配置，未知键在 json.Unmarshal 时已丢失，故先合并原始 map。
-func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler) ([]string, error) {
+func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, avail *modelavail.Registry) ([]string, error) {
 	// 1) 解析原始 JSON 为 map（保留用户手写的未知键），再叠加面板提交的键。
 	oldRaw, err := os.ReadFile(path)
 	if err != nil {
@@ -585,6 +600,12 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetExpiringWindow(newCfg.ExpiringSoonDur)               // 快过期主窗口热生效
 	p.SetCrossDomainFallback(newCfg.Pool.CrossDomainFallback) // 裸名跨域回退热生效（issue #135）
 	p.SetModelFallback(newCfg.Pool.ModelFallbackEnabled, newCfg.Pool.ModelFallback) // 模型付费回退热生效
+	// 可用性台账策略热生效（models.availability）：开关/TTL/阈值改动下次判定即生效，
+	// 不清空已观测条目（重新打开立刻恢复，直到条目按各自 TTL 过期）。
+	if avail != nil {
+		avail.Configure(newCfg.Models.Availability.Enabled, newCfg.Models.Availability.ProbeEnabled,
+			newCfg.AvailabilityMissingTTL, newCfg.AvailabilityDeniedTTL, newCfg.Models.Availability.DeniedAccounts)
+	}
 	_ = p.SetScheduling(newCfg.Pool.Strategy, newCfg.Pool.AccountOrder)
 	sch.SetExpiringSoonWindow(newCfg.ExpiringSoonDur)
 	sch.SetKeepaliveRefreshWindow(newCfg.KeepaliveRefreshWindowDur)

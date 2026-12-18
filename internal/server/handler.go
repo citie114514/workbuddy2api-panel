@@ -22,6 +22,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
@@ -95,6 +96,13 @@ type Config struct {
 
 	// Alert 风控信号投递器（可选；nil = 不告警）。构造在 main，配置改动需重启生效。
 	Alert *alert.Notifier
+
+	// ModelAvailability 模型/套餐可用性台账（可选；nil = 不记录可用性）。
+	// 由 main 装配，用来回答「某 (域, 模型) 当前能不能用」：从真实请求的模型级
+	// 拒绝（11102 / 11158）被动学习，在 /v1/models 上**追加** available 字段、
+	// 在 chat 入口对已判定不可用的 (域, 模型) 直接跳过上游（不再逐号白打）。
+	// 不改变既有字段与结构，只增不改。
+	ModelAvailability *modelavail.Registry
 }
 
 // loadLive 返回当前运行期快照；Live 为 nil 时用静态字段合成。
@@ -176,6 +184,10 @@ func NewHandler(cfg Config) *Handler {
 	h.mux.HandleFunc("GET /v1/responses", h.withAuth(h.responsesWebsocketUnsupported))
 	h.mux.HandleFunc("GET /v1/models", h.withDualAuth(h.models))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
+	// 主动探活端点：对指定 (域, 模型) 发一次最小请求，判定当前可用性并写进台账。
+	// 默认不自动触发（避免主动打上游），由运维按需调用；被动观测（11102/11158）
+	// 仍会持续自动更新同一台账。
+	h.mux.HandleFunc("POST /model_probe", h.withAuth(h.modelProbe))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
 	if cfg.Panel != nil {
 		h.mux.Handle("/panel/", cfg.Panel) // /panel → /panel/ 由 ServeMux 自动重定向
@@ -490,6 +502,7 @@ func (h *Handler) modelList() []map[string]any {
 				entry["reasoning_default_effort"] = def
 			}
 		}
+		h.annotateModelAvailability(entry, "cn", mi.ID)
 		out = append(out, entry)
 	}
 	// global 模型名单：仅 GlobalEnabled=true 时列出（逃生门）。
@@ -532,10 +545,104 @@ func (h *Handler) modelList() []map[string]any {
 					entry["reasoning_default_effort"] = def
 				}
 			}
+			h.annotateModelAvailability(entry, "global", id)
 			out = append(out, entry)
 		}
 	}
 	return out
+}
+
+// modelProbe POST /model_probe：主动探活一个 (域, 模型) 的可用性。
+//
+// 请求体：{"realm":"cn","model":"hy3"}（realm 可空，默认 cn；model 为裸名）。
+// 结果写进可用性台账（ProbeModel 的 alive 会清掉旧的不可用判定），并原样回给调用方。
+// 探活本身不写账号冷却（见 upstream.ProbeModel 注释）。
+func (h *Handler) modelProbe(w http.ResponseWriter, r *http.Request) {
+	// 开关先判：机制整体关闭 / 主动探活单独关闭时直接 403，不打上游。
+	reg := h.cfg.ModelAvailability
+	if reg == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]any{"code": "model_availability_unavailable", "message": "模型可用性台账未装配"},
+		})
+		return
+	}
+	if !reg.Enabled() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": map[string]any{"code": "model_availability_disabled", "message": "models.availability.enabled=false，模型可用性探测已关闭"},
+		})
+		return
+	}
+	if !reg.ProbeEnabled() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": map[string]any{"code": "model_probe_disabled", "message": "models.availability.probe_enabled=false，主动探活端点已关闭（被动观测不受影响）"},
+		})
+		return
+	}
+	var req struct {
+		Realm string `json:"realm"`
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]any{"code": "bad_request", "message": "请求体不是合法 JSON"},
+		})
+		return
+	}
+	if req.Model == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]any{"code": "bad_request", "message": "model 必填"},
+		})
+		return
+	}
+	// model 允许写成 "global:xxx"（与 chat 同口径）：带前缀就以前缀为准，
+	// 否则用 body 的 realm，再否则默认 cn。
+	realm, bare, explicit := resolveModelDetail(req.Model)
+	if !explicit && req.Realm != "" {
+		realm = req.Realm
+	}
+	if h.cfg.Upstream == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]any{"code": "unavailable", "message": "upstream client 未装配"},
+		})
+		return
+	}
+	// 找一个该域的账号做探活；没有则报未知。
+	uids := h.cfg.Pool.AvailableUIDsForRealm(realm)
+	if len(uids) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"realm":  realm,
+			"model":  bare,
+			"status": "unknown",
+			"detail": "该域没有可用账号，未探活",
+		})
+		return
+	}
+	acct := h.cfg.Pool.AuthByUID(uids[0])
+	if acct == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"realm":  realm,
+			"model":  bare,
+			"status": "unknown",
+			"detail": "选到账号但取不到凭证，未探活",
+		})
+		return
+	}
+	res := h.cfg.Upstream.ProbeModel(r.Context(), acct, realm, bare)
+	switch res.Status {
+	case "alive":
+		reg.ObserveOK(realm, bare)
+	case "model_missing":
+		reg.ObserveModelMissing(realm, bare, res.Detail)
+	case "plan_denied":
+		reg.ObservePlanDenied(realm, bare, acct.UID, res.Detail)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"realm":    realm,
+		"model":    bare,
+		"status":   res.Status,
+		"detail":   res.Detail,
+		"reset_at": res.ResetAt.Format(time.RFC3339),
+	})
 }
 
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。
@@ -713,6 +820,23 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		log.Printf("WARN: [server] model hang circuit open model=%s realm=%s: reject request until %s",
 			bareModel, realm, until.Format(time.RFC3339))
 		return
+	}
+
+	// 模型可用性台账：已判定该 (域, 模型) 不可用的请求直接跳过，不再逐号白打。
+	// 判定来源是真实请求的模型级拒绝（11102/11158）或主动探活结果；未判定过
+	// （台账无条目 / 已过期）按可用处理，行为与引入本机制前完全一致。
+	if reg := h.cfg.ModelAvailability; reg != nil {
+		if v := reg.Verdict(realm, bareModel); v.Known && !v.Available() {
+			w.Header().Set("Retry-After", retryAfterHeader(time.Until(v.Until)))
+			writeOpenAIErrorHint(w, http.StatusBadRequest, "model_unavailable",
+				"model "+realm+":"+bareModel+" is currently unavailable: "+v.Reason+
+					" (skipped without rotating accounts; wait for the verdict to expire and retry)",
+				h.hintOf(upstream.ErrModelMissing, "", bareModel, false, nil))
+			st.status = http.StatusBadRequest
+			st.outcome = reqlog.OutcomeHTTPError
+			recordErrorOutcome(st, http.StatusBadRequest, false)
+			return
+		}
 	}
 
 	tried := map[string]bool{}
@@ -1036,13 +1160,18 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 						fb, fbOK, fbRealm = t, true, otherRealm(fbRealm)
 					}
 				}
-					if fbOK && h.cfg.Pool.ServableForModelRealm(fb, fbRealm) > 0 {
+				if fbOK && h.cfg.Pool.ServableForModelRealm(fb, fbRealm) > 0 {
 					log.Printf("INFO: [server] model fallback realm=%q model=%s -> %s (all accounts model-blocked: %s)",
 						fbRealm, bareModel, fb, strings.TrimSpace(modelBlock.Reason))
 					fallbackTried = true
 					body = rewriteModel(body, fb)
 					bareModel = fb
 					st.model = fb // 流水行展示实际服务的模型，而不是请求里写的那个
+					// 回退型号可能只在另一域（crossRealm 时）：把本请求的选号域钉到
+					// 实际可服务的域，否则下一轮 pickRealm 从 realm 重算会落回原域，
+					// 跨域回退形同没做（与 11102 跨域重试的 realmOverride 同因）。
+					realm = fbRealm
+					realmOverride = fbRealm
 					if h.cfg.Upstream != nil {
 						modelRate = h.cfg.Upstream.ModelRate(fbRealm, fb)
 					}
@@ -1566,6 +1695,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeInterrupted
 				h.cfg.Pool.NoteSuccess(acct.UID)
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
+				h.observeModelOK(realm, bareModel)
 				if sessKey != "" && h.cfg.Session != nil && !stickyOverflow && !preserveCapacityBinding {
 					h.cfg.Session.Bind(sessKey, acct.UID)
 				}
@@ -1575,6 +1705,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				h.cfg.Pool.NoteSuccess(acct.UID)
 				// 成功是最强的"没挂"证据：清零该模型的停滞观测与熔断。
 				h.cfg.Pool.ClearModelHang(realm, bareModel)
+				h.observeModelOK(realm, bareModel)
 				// 11102 负缓存清命：该账号该模型实测成功，立即解除避让（不必等 TTL 到期）。
 				// BlockModelClear 按 "11102" reason 前缀识别，只清 11102 条目、不碰 6004 独立冷却。
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
@@ -1694,6 +1825,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.cfg.Pool.NoteSuccess(acct.UID)
 		h.cfg.Pool.ClearModelHang(realm, bareModel)
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
+		h.observeModelOK(realm, bareModel)
 		if sessKey != "" && h.cfg.Session != nil && !stickyOverflow && !preserveCapacityBinding {
 			h.cfg.Session.Bind(sessKey, acct.UID)
 		}
@@ -2121,8 +2253,70 @@ func (h *Handler) noteRiskSignal(uid string, kind upstream.ErrKind, body, model 
 	}
 }
 
+// annotateModelAvailability 把可用性台账的结论追加到 /v1/models 条目上。
+//
+// 只**新增**字段：available / unavailable_reason / unavailable_until。既有字段与
+// 结构一字不动（命令、字段、链接、返回格式保持稳定），客户端读不到这些字段也不受影响。
+// 判定未落地或已过期（视为可用）时什么都不加。
+func (h *Handler) annotateModelAvailability(entry map[string]any, realm, model string) {
+	reg := h.cfg.ModelAvailability
+	if reg == nil {
+		return
+	}
+	v := reg.Verdict(realm, model)
+	if !v.Known || v.Available() {
+		return
+	}
+	entry["available"] = false
+	entry["unavailable_reason"] = v.Status
+	entry["unavailable_until"] = v.Until.Format(time.RFC3339)
+}
+
+// observeModelDenied 把模型级拒绝记进可用性台账（modelavail 为空时零开销）。
+//
+// 只处理两种**模型级**信号：
+//   - ErrModelMissing（11102）：该域没有这个模型 id，换号无用，单次命中即成立；
+//   - ErrModelBlocked（11158）：账号套餐无权使用该模型，**多账号**都命中才升级为
+//     池级「套餐无权」（单个号的 11158 可能是该号自身套餐差异，换号可救）。
+//
+// 配额类限流（6004 等）不在这里：那是「这个模型被限流、等一会儿会恢复」，不是
+// 「这个模型不可用」，二者语义不同——后者的处置是跳过/标记，前者的处置是换等价型号。
+func (h *Handler) observeModelDenied(kind upstream.ErrKind, model, uid, body string) {
+	reg := h.cfg.ModelAvailability
+	if reg == nil || model == "" {
+		return
+	}
+	// 域取自**实际出站的那个账号**，不是从模型名推断：
+	// applyErrorPolicy 的调用方传的是 bareModel（realm 前缀已在入口剥掉），
+	// 此时按名字再推一次会恒定得到 cn，把 global 域的 11158 记到 cn 名下——
+	// 台账会因此对 global 模型永远不生效，而 cn 侧凭空多出一条「套餐无权」。
+	realm := "cn"
+	if st, ok := h.cfg.Pool.Status(uid); ok && st.Realm != "" {
+		realm = st.Realm
+	}
+	bare := model
+	switch kind {
+	case upstream.ErrModelMissing:
+		reg.ObserveModelMissing(realm, bare, model)
+	case upstream.ErrModelBlocked:
+		if reg.ObservePlanDenied(realm, bare, uid, model) {
+			log.Printf("WARN: [server] model %s%s marked unavailable (plan denied: multiple accounts hit 11158)",
+				realm, bare)
+		}
+	}
+}
+
+// observeModelOK 一次真实成功是最强的「可用」证据：清掉该 (域, 模型) 的不可用判定，
+// 避免一次误判把模型永久标死。
+func (h *Handler) observeModelOK(realm, model string) {
+	if h.cfg.ModelAvailability != nil && model != "" {
+		h.cfg.ModelAvailability.ObserveOK(realm, model)
+	}
+}
+
 func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, model string, uerr *upstream.Error) {
 	h.noteRiskSignal(uid, kind, body, model)
+	h.observeModelDenied(kind, model, uid, body)
 	switch kind {
 	case upstream.ErrHardCredit:
 		// 402 + 余额关键词即积分耗尽：同步冷却到次日 04:00（签到任务 09/21 点恢复），
@@ -2245,7 +2439,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		// 11102「该模型 id 在上游不存在」：模型级而非账号级——换遍全池是同一句，
 		// 轮转只会白打号、并把每个号该模型刷进负缓存。零动作（不冷却/不熔断/
 		// 不 NoteError/不喂连败），终止轮转与 400 透传原文由 chatCompletions 的
-		// 请求级分支负责。
+		// 请求级分支负责。可用性台账已由 observeModelDenied 记录。
 	case upstream.ErrModelBlocked:
 		// 11158「该账号类型无此模型权限」（不是 11102——那个走上面的请求级分支）：
 		// (账号, 模型) 负缓存避让。复用 modelCooldowns 机制（与 6004 同域），

@@ -19,20 +19,15 @@
 ---
 
 > [!IMPORTANT]
-> **继任维护声明（2026-10-25）**：本仓库是 [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（2026-10-21 停止维护）的继任 fork，自 **v1.13.1** 起由本仓库继续修复与演进。
+> **我这不是官方指定的继任者，而是一个继续维护的分支**。本仓库从 [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（2026-10-21 停止维护）分出来继续修复与演进，自 **v1.13.1** 起由本仓库承担维护，并非任何一方指定的继承者，也不代表官方立场。
 >
-> 前任维护者停更时指出的风险在可预见未来仍然成立，使用前请知悉：
+> 停更时指出的风险在可预见未来仍然成立，使用前请知悉：
 > 1. **上游已开始禁用反代**——WorkBuddy 对非官方客户端的识别与拦截正在收紧（通道校验、账号限制等），反代通道的稳定性与存活周期不可控，**上游随时可能彻底收紧导致本项目不可用**；
 > 2. **非法转卖泛滥**——批量注册小号、对外售卖额度、二次加壳 / 卡密分发的滥用行为与本项目初衷完全相悖，本项目**仅限自用账号**（见下方使用声明）。
 >
 > 因使用非官方客户端导致的账号风控 / 封禁，由使用者自行承担。
 >
-> **维护方式披露**：本 fork 的 issue / PR 处置、代码审查、测试与修复实现**由多个 AI 编码 agent（以 pi、Claude Code 为主，ZCode 等为辅）完成**，合并与发布决策由仓库所有者 [@citie114514](https://github.com/citie114514) 作出。请知悉后再使用或参与贡献。
-
-> **项目沿革**：[Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api)（已删库）→ [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（面板增强分支，2026-10-21 停止维护）→ **本仓库（继任维护）**。
->
-> **代码基线与最新修改参考**：自 **v1.17.0** 起，本仓库的代码基线换成了 [zx-yk/workbuddy2api-panel](https://github.com/zx-yk/workbuddy2api-panel) 的 `integrated` 分支（同样以上游 `73a7560` 为共同祖先，v1.16.30），本仓库在此基础上叠加自有修复。**该分支已于 2026-11-14 归档（只读）**，所以它对我们是一个**冻结的快照**而非持续跟随的上游——协议跟进这条线目前由本仓库自己承担，参考对象转为下面两家仍在活跃的分支。另参考了 [jin66god/workbuddy2api-panel](https://github.com/jin66god/workbuddy2api-panel) 与 [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) 的单项实现（输出预算下限、reasoning 镜像、Kimi `$ref` 展开、11140 连坐保护、内联思考标签等），逐项移植并在本仓库独立验证。**这些参考不构成官方继承关系**，各分支的维护状态与质量需自行评估。
-> 面板分支已完整吸收 Sliverkiss 删库前的最后一次更新（`ea8b1e5`），并在其基础上重构了可视化运维层；差异概览见 [与上游的差异](#-与上游的差异)，上游设计的精巧之处（账号池调度、错误分类、提示词体系）原样保留，详见下文。
+> **维护方式与代码基线**：issue / PR 处置、代码审查、测试与修复实现**由多个 AI 编码 agent（以 pi、Claude Code 为主，ZCode 等为辅）完成**，合并与发布决策由仓库所有者 [@citie114514](https://github.com/citie114514) 作出。项目沿革为 [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api)（已删库）→ [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)（面板增强分支，2026-10-21 停止维护）→ **本仓库（继续维护）**；自 **v1.17.0** 起代码基线换成 [zx-yk/workbuddy2api-panel](https://github.com/zx-yk/workbuddy2api-panel) 的 `integrated` 分支（同源 `73a7560`，v1.16.30），该分支已于 2026-11-14 归档（只读），因此是一个**冻结的快照**：协议跟进由本仓库自行承担，并参考 [jin66god/workbuddy2api-panel](https://github.com/jin66god/workbuddy2api-panel) 与 [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) 的单项实现（输出预算下限、reasoning 镜像、Kimi `$ref` 展开、11140 连坐保护、内联思考标签等），逐项移植并在本仓库独立验证。**这些参考不构成官方继承关系**，各分支的维护状态与质量需自行评估。面板分支已完整吸收 Sliverkiss 删库前的最后一次更新（`ea8b1e5`），差异概览见 [与上游的差异](#-与上游的差异)，上游设计的精巧之处（账号池调度、错误分类、提示词体系）原样保留，详见下文。
 
 > ⚠️ **本项目仅限自用账号（签到 / 保活 / 个人工具接入），不支持同时也是禁止批量小号分发额度、二次打包或收费售卖。** 详见 [使用声明（必读）](#使用声明必读)。
 
@@ -54,6 +49,8 @@
 5. **作者保留止损的权利。** 若滥用行为持续，作者可能随时停止维护、关闭或删除仓库，且不另行通知。上游的今天可能就是本项目的明天，望自重。
 
 如果你的用途是管理自己的账号，欢迎正常使用、反馈问题与提交 PR。
+
+**免责**：本项目仅供学习和研究使用。使用者需遵守 CodeBuddy 服务条款，自行承担使用风险（包括账号封禁、条款违约等）；作者不对任何因使用本项目产生的直接或间接损失负责。
 
 ## 项目简介
 
@@ -199,7 +196,7 @@ WorkBuddy2API 是一个自托管的**多协议反向代理网关**，将腾讯 C
 | 11140 风控连坐保护 | 上游把「账号存在异常行为」判在设备/出口上，原处置「禁用这个号、换下一个」会让一个请求把池子撞一遍 | ✓ | — | — | ✓ | 125 / 185 |
 | 入站请求体护栏 | `io.ReadAll` 无界，一次几百 MB 上传能把小内存机器连同伴生面板一起 OOM | ✓ | — | — | ✓ | 103 / 109 |
 | 空 text 段补位 | `text` 为空串/null/缺失判 11151；含「字符串 content 被上游嗅探成 parts」这条隐蔽形态 | ✓ | — | ✓ | ✓ | 158 / 118 |
-| 6004 免费额度 → 付费兄弟回退 | 免费额度型模型额度用尽后官方客户端会切付费兄弟型号（`-sg`），网关不对齐就整池失败 | ✓ | — | — | ✓ | 见 `pool.ModelFallbackTarget` |
+| 6004 免费额度 → 付费兄弟回退 | 免费额度型模型额度用尽后官方客户端会切付费兄弟型号（`-sg` / CN `hy3→hy3-x`），网关不对齐就整池失败 | ✓ | — | — | ✓ | 见 `pool.ModelFallbackTarget` + `upstream.Client.PaidTwin` |
 | 上游「整条 message」帧 | `choices[0].message` 而非 `.delta` 时整帧被丢，正文与思考一起消失 | ✓ | — | — | ✓ | 见 `anthropic.go` |
 
 **两点需要说明的取舍**（与 misaka 同类实现的差异，不是谁抄谁）：
@@ -229,10 +226,11 @@ WorkBuddy2API 是一个自托管的**多协议反向代理网关**，将腾讯 C
 
 > 上游仓库此后已删除，上述第二轮（`ea8b1e5`）即其**删库前的最后一次更新**，本分支已完整吸收。此后本仓库与上游不再有同步关系，演进以本仓库为准。
 
-### 本 fork（继任维护）变更
+### 本分支（继续维护）变更
 
 | 版本 | 变更 |
 |---|---|
+| 本次维护（2026-12-18） | **模型可用性自动探测**：新增 `internal/modelavail` 台账，从真实请求的模型级拒绝（11102「该域无此模型」/ 11158「套餐无权」）被动学习，或用 `POST /model_probe` 主动探活；不可用时在 `/v1/models` 条目**追加** `available`/`unavailable_reason`/`unavailable_until` 字段（既有字段与结构不变），在 chat 入口直接跳过、不再逐号白打。**额度回退改采上游权威声明**：`/v3/config` 的 `ModelRateLimitCap.lines`（`freeId→paidId`）成为 `pool.ModelFallbackTarget` 的优先回退来源，取代此前「`-sg` 后缀猜测」——CN `hy3→hy3-x` 这类不按 `-sg` 命名的配对此前永远匹配不上；`config.example.json` 恢复 `global:deepseek-v4.1-flash → deepseek-v4.1-flash-sg` 示例。**hy3/hy4 修复**：`/v3/config` 目录探测改用真机桌面 UA（旧 `CodeBuddyIDE/4.12.0` 串不存在且只返回 28 个模型，缺 hy4 系）；global 静态思考档位表补上实际在架的 `hy4-preview` 等条目，修正 `deepseek-v4.1-flash` 国际版档位；出站客户端版本对齐 5.13.1 / CLI 2.185.0 |
 | v1.17.2（2026-11-29） | **发布包与文档对齐，零行为变更**：v1.17.1 打 tag 后追加的 `2839336` 已清空 `config.example.json` 里的 `pool.model_fallback` 旧映射（`global:deepseek-v4.1-flash → deepseek-v4.1-flash-sg`）并重写相关注释——因为「免费额度型 → 付费兄弟型号」的原始动机已随上游计费调整消失（DeepSeek 系全部按积分倍率计费，没有 x0.00 档），但该提交在 tag 之后，发行包仍带旧映射。后果只落在「全新部署自动生成的推荐配置」上（已部署实例配置已存在、不受影响）。改发新 tag 而不移动 v1.17.1，避免同一版本号对应两份不同字节。差异仅 3 个文件的注释与示例，编译产物只差 `appVersion` 常量 |
 | v1.17.1（2026-11-29） | 修复 **11102「模型 id 不存在」不再换号白打全池**（吸收 misakano7545 issue #280，按本仓结构重做）：11102 此前与 11158 共用 `ErrModelBlocked`，但两者处置相反——11158 是账号类型级（换有权限的号真能成功，保留轮转 + 负缓存），11102 是模型 id 级（换遍同域一字不差）。原行为：客户端把 display name `DeepSeek-V4.1-Flash` 当 id 发（id 大小写敏感）时 `MaxRotate` 个号白打一遍（4.15s）、每号写一笔 11102 负缓存污染 state、末端还回「换个账号重试」的反向建议；修后 0.19s / `try=1` / 零负缓存。**关键边界**：模型目录按域分开，裸名默认走 cn 时 11102 正是跨域回退该接手的信号，故语义是「同域内换号无用、换域仍试一次」，两域都试过才终止（新增 `realmOverride` 钉住目标域，否则 `pickRealm` 每轮重算会落回原域）。错误提示语一并纠正：11102 点名「id 大小写敏感、display name 不算 id」并指向 `/v1/models`，11158 才给换号建议 |
 | v1.17.0（2026-11-14） | **代码基线换到 zx-yk `integrated` v1.16.30**（同源上游 `73a7560`，并入 96 个提交：出站形态对齐官方 5.9.3→5.11.3、TLS ClientHello 复刻、流式保活提前到首字节前、429 不吃换号预算、CN 对话主域回 `www.workbuddy.cn`、请求级错误不再解绑会话粘性、任务错峰与风控告警等）。**协议层改用 integrated 的 `/v1/responses` + `/v1/messages`**（与保活/粘性/预算/thinking 块已打通），本仓库自有的适配层退役。叠加 10 项跨分支移植：11140 风控连坐保护（命中即停手 + 多号被限则全池暂停）、摘掉漏进正文的 `<think:SUF>` 内联思考标签、接受上游「整条 message」帧（此前整帧被丢）、空 text 段补位（含「字符串被嗅探成 parts」）、入站请求体 64MiB 护栏、输出预算下限、非 deepseek 家族 reasoning 镜像、CN Kimi 工具 `$ref` 展开、6004 付费兄弟回退、11115 可修复重发 |
@@ -493,6 +491,11 @@ Claude Code 一致——**Anthropic 协议要求 `max_tokens` 必填**，所以�
 | `upstream.user_agent` | 空 | 出站 User-Agent 覆盖（空 = 现状 `CLI/2.63.2 CodeBuddy/2.63.2`）。官网「使用端」列按出站 UA 服务端归因；官方 WorkBuddy 桌面 UA 为 `WorkBuddy/<version>`，需要时可配 |
 | `features.sanitize_blacklist_fingerprints` | `true` | 出站请求体黑名单指纹脱敏 |
 | `models.hidden` | `[]` | 模型黑名单：不对外暴露的模型。裸名=两域都藏；`"cn:xxx"`/`"global:xxx"`=只藏该域。`GET /v1/models` 列表过滤 + `POST /v1/chat/completions` 点名拒绝（400 `model_unavailable`）。面板保存后热生效 |
+| `models.availability.enabled` | `true` | **模型/套餐可用性自动探测总开关**。true = 从真实请求的模型级拒绝（`11102` 该域无此模型 / `11158` 套餐无权）被动学习，`/v1/models` 条目追加 `available:false`、chat 入口跳过已判定不可用的 `(域, 模型)`；false = 完全回到引入前行为（不观测、不追加字段、不跳过，`POST /model_probe` 返回 403 `model_availability_disabled`）。热生效 |
+| `models.availability.probe_enabled` | `true` | **主动探活端点开关**：只控制 `POST /model_probe`（关闭返回 403 `model_probe_disabled`），不影响被动观测 |
+| `models.availability.missing_ttl` | `24h` | `11102`（该域无此模型）判定的有效期；到期复验。空串回落默认，非正时长报错（关停用 `enabled=false`） |
+| `models.availability.denied_ttl` | `6h` | `11158`（账号套餐无权）判定的有效期；官方免费计划可能调整，窗口比 `11102` 短 |
+| `models.availability.denied_accounts` | `2` | 多少个**不同账号**命中 `11158` 才升级为池级「套餐无权」不可用；单号命中可能只是该号套餐差异，设 `1` = 单次命中即判不可用 |
 | `prompt.mode` | `custom` | 系统提示词模式：`custom` = 网关用自有提示词替换客户端 system；`append` = 开头连续 system/developer 块后插网关提示词（既有消息逐字不动）；`passthrough` = 透传客户端原始 system（降级重试仍切中性提示词） |
 | `prompt.file` | 空 | 提示词文件路径；空 = 内置默认（约 2KB）；路径非空但不可读 → 启动报错 |
 | `upstash.url` / `upstash.token` | 空 | 空 = 纯内存模式（Noop 降级，功能照常） |
@@ -503,6 +506,8 @@ Claude Code 一致——**Anthropic 协议要求 `max_tokens` 必填**，所以�
 | `pool.cost_explore_interval` | `30m` | costTier 条件探索窗口：免费层垄断且存在未知号时，每窗口把一个真实请求搭车改道给未知号（零新增上游请求；成功即毕业，失败走既有错误策略）。`0` = 关停 |
 | `pool.credit_floor` | `100` | **积分保底**：账号余额低于该值时，对**实测收费**模型（tier 2，账本 6h 内有效观测）不再参与选号——防止收费模型把余额打穿、连免费模型都 402 冷却到次日签到（最坏约 11.5 小时不可用）。tier 0（实测免费）/ tier 1（无观测）**不受限**：保底保的是「留余额给免费模型用」，且 tier 1 若拦会让账本过期 / 重启清零的触底号死锁在「学不回来」。含会话粘性路径（粘性号触底则解绑换号）。全池触底且全 tier 2 时选号返回空（网关回 503），**不放行**。签到回血越过 floor 即刻自动恢复。`0` = 关闭 |
 | `pool.cross_domain_fallback` | `false` | **裸模型名跨域回退**（issue #135）：开启后，请求 `model` 不带 `cn:` / `global:` 前缀时不再等价于 `cn:<模型>`——首选域（cn）选不到可用号（账号级冷却/熔断/在途占满，或该域账号对这个模型 11102 后被模型级负缓存避开）会自动改用另一域再选一次，客户端只写一个模型名即可跟随账号池切换。显式 `cn:` / `global:` 前缀**永不回退**（写哪个域就用哪个域）。跨域会消耗另一个域的额度，故默认关闭 |
+| `pool.model_fallback_enabled` | `true` | **模型级配额回退开关**：模型被日级配额（6004/6000/6008）锁住时，改用同域等价/付费兄弟型号重选一次。回退目标来源按优先级：本配置映射 → 上游 `/v3/config` `ModelRateLimitCap.lines` 声明的 `freeId→paidId` → 内置 `-sg` 后缀规则 |
+| `pool.model_fallback` | `{}` | **回退映射**（键 `"realm:model"`，值同域目标裸模型名）：优先于上游声明与 `-sg` 规则；值为空串或等于原模型 = 显式禁用该模型的回退。示例 `{"global:deepseek-v4.1-flash":"deepseek-v4.1-flash-sg"}`。热生效 |
 | `pool.breaker_threshold` | `3` | 连续失败触发熔断阈值 |
 | `pool.breaker_cooldown` | `30m` | 熔断基础退避时长 |
 | `pool.breaker_cooldown_max` | `6h` | 熔断指数退避封顶 |
@@ -852,7 +857,7 @@ http://127.0.0.1:7863/panel/
 来源信息比 token 计数敏感（IP 属个人信息），因此由 `logging.request_client_info` 控制，**缺省开启、热生效、面板「配置 → 日志」可关**；关闭后归档与面板都不再出现来源字段（老归档里没有该字段的条目显示 `—`）。
 
 **配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate`、`features.sanitize_blacklist_fingerprints`、
-`models.hidden`、`logging.request_client_info`、`pool.*`（熔断/在途/权重）、`schedule.*`（时点/开关/余额刷新间隔）**立即生效，无需重启**；
+`models.hidden`、`models.availability.*`（开关/TTL/阈值）、`logging.request_client_info`、`pool.*`（熔断/在途/权重）、`schedule.*`（时点/开关/余额刷新间隔）**立即生效，无需重启**；
 涉及进程装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`upstream.*`、`upstash.*`、`session_sticky.ttl`）
 保存后会提示"需重启进程生效"。配置写入采用「深合并且原子替换」：只更新面板表单覆盖的键，
 用户手写的未知键与其余字段原样保留。
@@ -883,9 +888,10 @@ http://127.0.0.1:7863/panel/
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
 | `POST /v1/chat/completions` | Bearer（`api_key` 非空时） | OpenAI 兼容补全；流式/非流式；请求体上限 8 MiB |
-| `GET /v1/models` | Bearer（`api_key` 非空时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
+| `GET /v1/models` | Bearer（`api_key` 非空时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时）。被可用性台账判定不可用的条目**追加** `available:false` / `unavailable_reason` / `unavailable_until`（既有字段与结构不变） |
 | `GET /status` | Bearer（`api_key` 非空时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性）+ `model_locks`（按「域 + 模型」聚合的限流视图：可选 / 总数、锁定账号数、`state`、最早解锁与全池解锁时间、限流原因；无锁定为空） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
+| `POST /model_probe` | Bearer（`api_key` 非空时） | **主动探活**一个 (域, 模型)：发最小请求判定当前是否可用（`alive` / `model_missing` / `plan_denied` / `unknown`），写进可用性台账；默认不自动触发，由运维按需调用。请求体 `{"realm":"cn","model":"hy3"}` |
 
 > 鉴权规则：仅当 `api_key` 非空才校验 `Authorization: Bearer <api_key>`；**`api_key` 为空时上述端点直接放行**；`/healthz` 恒无鉴权。
 
@@ -1147,45 +1153,13 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 | Redis 粘性镜像 7 天 TTL | `internal/redisstore/redisstore.go:21` |
 | 静态模型表含 `deepseek-v4-flash` 等 | `internal/server/handler.go:146` |
 
-## 免责声明
-
-本项目仅供学习和研究使用。使用者需遵守 CodeBuddy 服务条款，自行承担使用风险（包括账号封禁、条款违约等）。作者不对任何因使用本项目产生的直接或间接损失负责。
-
 ## License
 
 本项目采用 [MIT License](LICENSE) 开源协议。
 
-Copyright (c) 2026 Sliverkiss（上游原作）、linguo2625469（面板分支）、**citie114514（继任维护，本仓库）**。
+Copyright (c) 2026 Sliverkiss（上游原作）、linguo2625469（面板分支）、**citie114514（继续维护，本仓库）**。
 
 - 允许任意使用、复制、修改、合并、发布、分发、再授权及销售
 - 再分发（源码或二进制形式）时，请**保留 LICENSE 中的全部三行版权声明**与许可声明——MIT 要求保留前手的署名，不只是本仓库的
 - 原始出处：`https://github.com/Sliverkiss/workbuddy2api`（上游，已删库）
 - 本项目不授予任何上游（CodeBuddy / 腾讯）接口或服务的权利；使用者仍需自行遵守上游服务条款
-
-### 按地区配置账号池调度
-
-国内版（`cn`）与国际版（`global`）可独立选择策略，例如：
-
-```json
-{
-  "pool": {
-    "strategy": {
-      "domestic": "weighted_random",
-      "international": "sequential_exhaust"
-    },
-    "account_order": {
-      "international": ["uid1", "uid2", "uid3"]
-    }
-  }
-}
-```
-
-- **加权随机**：保留原有成本分层、Top5 加权、闲置补偿和快过期积分权重。旧配置缺少策略时，两域均使用此默认值。
-- **轮询**：在当前最优成本层的全部可用账号之间按顺序轮换，不截断 Top5。跳过禁用、暂停、对应模型冷却、积分保底拦截及在途占满的账号。
-- **顺序耗尽**：持续使用当前账号，直到对应模型冷却、账号不可用、积分保底拦截或成本层优先级变化，再向后切换。恢复的早序账号不会抢占仍可用的当前账号，后续轮转可再次使用。请求级重试和在途占满可暂用其他账号，但不推进主账号；普通失败仍按现有熔断规则处理。
-
-两种有序策略仍遵守会话粘性和成本探索，轮询指针 / 顺序耗尽主账号按 `(realm, model)` 独立维护，通过既有本地状态与 Redis 快照机制恢复。全部候选冷却时返回无可用账号，等待既有恢复机制，不提前试探冷却账号；加权随机继续保留原有全冷却兜底。选号和指针更新持池锁，在途租约仍由既有 Acquire/Release 保证。
-
-Web 面板「账号池与流量治理」可分别配置策略和账号顺序，保存后热生效。闲置补偿与快过期积分加权仅影响加权随机。无地区上下文的旧 Pool 入口保留原行为；策略不会改变路由或自动跨地区借号。
-
-本功能不假定国际版免费模型已采用五小时限额；限流及恢复时间继续依据现有上游识别逻辑处理，不硬编码五小时。

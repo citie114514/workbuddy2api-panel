@@ -14,12 +14,13 @@ import (
 
 const (
 	// defaultClientVersion 出站 WorkBuddy 客户端版本段（UA 的 `WorkBuddy/<ver>` 与
-	// 白名单头组的 X-IDE-Version）。对齐官方 WorkBuddy Desktop 分发包版本（5.11.3）。
+	// 白名单头组的 X-IDE-Version）。对齐官方 WorkBuddy Desktop 分发包版本（5.13.1，
+	// 2026-12-07 真机口径；旧值 5.11.3 已被上游新版客户端取代）。
 	// config upstream.client_version 可覆盖（空 = 内置默认）。
-	defaultClientVersion = "5.11.3"
-	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。对齐官方桌面端内置 CLI（2.176.0）。
+	defaultClientVersion = "5.13.1"
+	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。对齐官方桌面端内置 CLI（2.185.0）。
 	// config upstream.cli_version 可覆盖（空 = 内置默认）。
-	defaultCliVersion = "2.176.0"
+	defaultCliVersion = "2.185.0"
 
 	originRefererCN     = "https://www.codebuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
@@ -85,6 +86,21 @@ func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
 // defaultWorkBuddyUA 返回 CN 形态的默认 UA（默认账号形态即 CN，零回归兼容既有调用/测试）。
 func (c *Client) defaultWorkBuddyUA() string {
 	return c.defaultWorkBuddyUAFor(nil)
+}
+
+// v3CatalogUA 模型目录探测（CN /v3/config 单路）使用的 UA：**真机桌面端三段式**，
+// 与 chat 路径同一套身份。
+//
+// 为什么不再用旧的 CodeBuddyIDE/4.12.0 串：2026-12 真机实测——那个串在官方分发包
+// 里根本不存在（自造指纹），而且只返回 28 个模型；真机桌面 UA 返回 60+ 个，
+// 才包含新版 hy4 系（hy4std / hy4flash / hy4flash-free / hy4free 等）与全部能力字段。
+// 用旧串探测的后果：/v1/models 缺少桌面端在架的 hy4 模型 → 客户端选不到、
+// 只能点名硬调，表现就是「桌面客户端能用的 hy4，网关调不了」。
+//
+// 注意：不采信 upstream.user_agent 覆盖——该端点按 UA 决定下发哪套目录，自定义串
+// 不在官方形态表里（旧代码同样固定用内置串，不随 user_agent 变）。
+func (c *Client) v3CatalogUA(a *auth.Auth) string {
+	return c.defaultWorkBuddyUAFor(a)
 }
 
 // userAgent 返回当前出站 UA（客户端出站路径：chat/refresh/FetchModels）。
