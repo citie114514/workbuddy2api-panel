@@ -1212,7 +1212,28 @@ func TestModelsEndpoint(t *testing.T) {
 	dynamicModelsCache.lastFail = time.Time{}
 	dynamicModelsCache.Unlock()
 
-	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: upstream.New()})
+	// 用假上游（企业端 + /v3/config 都回同一份 JSON 信封）：原实现用 upstream.New()
+	// 带假 token 打真实上游，本机与 CI 都因上游改回 401/412 而随机失败——测试不该
+	// 依赖真实网络。这里仍走完整的 FetchModels 双路合并、解析与输出链路。
+	const modelsBody = `{"code":0,"data":{"models":[
+		{"id":"glm-5.2","maxInputTokens":200000,"maxOutputTokens":64000},
+		{"id":"glm-5.3","maxInputTokens":200000,"maxOutputTokens":64000},
+		{"id":"hy3","maxInputTokens":192000,"maxOutputTokens":64000},
+		{"id":"deepseek-v4.1-flash","maxInputTokens":192000,"maxOutputTokens":64000},
+		{"id":"kimi-k3","maxInputTokens":192000,"maxOutputTokens":64000}
+	],"agents":[{"name":"cli","models":["glm-5.2","glm-5.3","hy3","deepseek-v4.1-flash","kimi-k3"]}]}}`
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(modelsBody)),
+			}, nil
+		})},
+		ChatBaseCN:    "https://fake.example",
+		BillingBaseCN: "https://fake.example",
+	}
+	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: up})
 	req := httptest.NewRequest("GET", "/v1/models", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
