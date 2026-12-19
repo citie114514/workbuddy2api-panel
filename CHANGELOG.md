@@ -1,7 +1,70 @@
-# 更新日志（继任维护）
+# 更新日志（继续维护分支）
 
 本文件是 GitHub Release 正文的数据源：打 `v*` tag 发版时，CI 自动提取对应章节写入发行说明。
 格式：`## vX.Y.Z（日期）` 起头，下一个 `## ` 结尾。新版本发版前在文件顶部追加章节。
+
+## v1.18.0（2026-12-19）
+
+### 新增：模型/套餐可用性自动探测（`internal/modelavail`）
+
+上游目录会列出当前账号套餐调不通的模型，字段上看不出来，只有真发请求才知道
+（实测 `hy3` 对 `personal_free_user` 返回 11158）。新增并发安全的可用性台账：
+
+- **被动学习**：`11102`（该域无此模型，模型 id 级，单次命中即成立，默认 24h）；
+  `11158`（套餐无权，需多个不同账号命中才升级为池级，默认 `denied_accounts=2`、6h）。
+  域取自实际出站账号而非从模型名推断；`6004` 配额限流不进台账（等一会儿会恢复，
+  处置是换等价型号）。
+- **主动探活**：`POST /model_probe`（Bearer 鉴权）发送上游最小请求判定，不写账号冷却、
+  不影响轮换。
+- **对外表现**：判定不可用时 `/v1/models` 条目**追加** `available:false` /
+  `unavailable_reason` / `unavailable_until`（既有字段与结构不变）；chat 入口直接跳过、
+  不再逐号白打；一次真实成功会清掉旧判定。
+- **配置**（`models.availability.*`，缺省即开启，面板保存后热生效，无需重启）：
+  `enabled`（总开关，false 时完全回到引入前行为、`/model_probe` 返回 403
+  `model_availability_disabled`）、`probe_enabled`（仅关主动探活端点，403
+  `model_probe_disabled`）、`missing_ttl`（默认 24h）、`denied_ttl`（默认 6h）、
+  `denied_accounts`（默认 2）。空串回落默认，非法/非正时长启动即报错（fail fast）。
+
+### 修复：额度耗尽的付费兄弟回退改为采信上游权威声明
+
+`pool.ModelFallbackTarget`（v1.15.0）的内置规则是「模型名 + `-sg` 后缀」——上游并不
+保证这种命名：CN 侧免费档 `hy3` 的付费兄弟是 `hy3-x`，`-sg` 规则永远匹配不上。
+现在从 `/v3/config` 的 `productFeaturesConfig.ModelRateLimitCap.lines` 解析
+`freeId → paidId`（官方客户端据此把两个 id 并成一行、额度用尽自动切换），解析优先级：
+**本配置 `pool.model_fallback` → 上游声明 → `-sg` 后缀兜底**；上游某一轮撤回声明时整体
+替换为空桶。另修复回退命中后未钉住 `realmOverride`、跨域回退下一轮落回原域的缺陷。
+`config.example.json` 恢复 `global:deepseek-v4.1-flash → deepseek-v4.1-flash-sg` 示例。
+
+### 修复：hy3 / hy4 网关调用失败
+
+- `/v3/config` 目录探测 UA 改为真机桌面三段式 UA（旧自造串
+  `CodeBuddyIDE/4.12.0 CodeBuddy/4.12.0` 只下发 28 个模型、缺 hy4 系）；
+- global 静态思考档位表补 `hy4-preview` 等条目，修正 `deepseek-v4.1-flash` 国际版档位
+  （旧表只有 `high`，目录实为 `low/high/max`）、`kimi-k3-1`、CN
+  `deepseek-v4-flash` / `deepseek-v4-pro`；
+- 出站客户端版本对齐 `5.13.1` / CLI `2.185.0`。
+
+### 修复：探活结论按业务码判定
+
+上游对 `stream:true` 的探活请求会把 `11158` 以 HTTP 200 + JSON 信封返回（实测 hy3 →
+`{"code":11158,"msg":"... not allowed for user type [personal_free_user]"}`）；
+初版 `classifyProbe` 套用只认 400/404 的 `IsModelBlocked`，把 11158 误判成 `alive`。
+现改为按业务 code/msg 判定（兼容纯 JSON 与 SSE `data:` 行），只把确定性证据归为
+`model_missing` / `plan_denied`，参数层 `11133/11151` 与 2xx 归 `alive`，其余归
+`unknown`，不据此改判可用性。
+
+### 文档
+
+README 定位改为「不是官方指定的继任者，而是一个继续维护的分支」；合并重复沿革与
+维护披露；补 `pool.model_fallback*`、`models.availability.*` 与 `POST /model_probe`
+说明。命令、字段、链接不变。
+
+### 升级说明
+
+- 老配置无需改动：`models` 段缺席时可用性探测默认开启（24h / 6h / 2 账号）。
+- 已部署实例想关闭：在 `config.json` 加 `"models":{"availability":{"enabled":false}}`
+  并重启（或经面板保存热生效）。
+- 本次容器镜像与二进制均含上述全部改动。
 
 ## v1.17.2（2026-11-29）
 
