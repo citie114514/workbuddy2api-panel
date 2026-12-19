@@ -71,26 +71,66 @@ func (c *Client) ProbeModel(ctx context.Context, a *auth.Auth, realm, model stri
 //   - 11158「not allowed for user type」→ plan_denied；
 //   - 11133/11151/2xx → 走到了参数层或真的生成，说明模型存在 → alive；
 //   - 11128 通道被拦、6020/6021 排队等 → 无法判定，返回 unknown（不据此改判可用性）。
+//
+// 判据按业务码/文案取，不看 HTTP 状态码：探活请求带 stream:true，上游把
+// 11102/11158 这类业务错误也常以 HTTP 200 + JSON 信封返回（实测 hy3 返回
+// 200 {"code":11158,"msg":"model [hy3] is not allowed for user type
+// [personal_free_user]"}）。IsModelBlocked 只认 400/404（那是普通 chat 路径的
+// 口径），直接套用会把 11158 误判成 alive。
 func classifyProbe(status int, body string) ProbeResult {
-	if IsModelMissing(status, body) {
+	detail := truncate(body, 200)
+	code, msg := probeBusinessFields(body)
+	lowerMsg := strings.ToLower(msg)
+	if code == modelBlockCode || strings.Contains(lowerMsg, modelBlockMsgMarker) {
 		return ProbeResult{Status: "model_missing", Detail: truncate(body, 200)}
 	}
-	if IsModelBlocked(status, body) {
-		return ProbeResult{Status: "plan_denied", Detail: truncate(body, 200)}
+	if code == modelForbiddenCode || strings.Contains(lowerMsg, modelForbiddenMsgMarker) {
+		return ProbeResult{Status: "plan_denied", Detail: detail}
 	}
+	// 参数层错误（探活体刻意不合规）：模型存在且走到了校验 → alive。
+	if code == "11133" || code == "11151" {
+		return ProbeResult{Status: "alive", Detail: detail}
+	}
+	// 模型级限流：模型存在，只是当前被限流；带上游给的重置时刻（若有）。
 	if IsModelRateLimit(body) {
 		if at, ok := ParseRateReset(body); ok {
-			return ProbeResult{Status: "alive", Detail: truncate(body, 200), ResetAt: at}
+			return ProbeResult{Status: "alive", Detail: detail, ResetAt: at}
+		}
+		return ProbeResult{Status: "alive", Detail: detail}
+	}
+	// 以下都不是「模型不可用」的确定性证据，一律 unknown（不据此改判可用性）：
+	// 通道被拦 11128、排队 6020/6021、容量繁忙 14003、提供方暂不可用 11134，
+	// 以及账号级错误（402 积分、12153 会话失效、11140 风控等）。
+	if IsModelBusy(body) || IsModelUnavailable(body) || hasBusinessCode(body, "11128") ||
+		hasBusinessCode(body, "6020") || hasBusinessCode(body, "6021") {
+		return ProbeResult{Status: "unknown", Detail: detail}
+	}
+	if status == http.StatusOK && code == "" {
+		// 真的走通了（流式正文或空响应）：模型可调用。
+		return ProbeResult{Status: "alive", Detail: detail}
+	}
+	return ProbeResult{Status: "unknown", Detail: detail}
+}
+
+// probeBusinessFields 从探活响应里取业务 code/消息：既覆盖纯 JSON 信封，
+// 也覆盖 SSE 行（data: {...}）。
+func probeBusinessFields(body string) (code, msg string) {
+	if c, m := modelBlockFields(body); c != "" || m != "" {
+		return c, m
+	}
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "data:") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		}
+		if line == "" || line == "[DONE]" {
+			continue
+		}
+		if c, m := modelBlockFields(line); c != "" || m != "" {
+			return c, m
 		}
 	}
-	switch {
-	case IsModelBusy(body), IsModelUnavailable(body),
-		hasBusinessCode(body, "11128"), hasBusinessCode(body, "6020"), hasBusinessCode(body, "6021"):
-		return ProbeResult{Status: "unknown", Detail: truncate(body, 200)}
-	default:
-		// 走到了参数层（400 11133/11151）或其它 4xx：模型本身存在，只是探活体不合规。
-		return ProbeResult{Status: "alive", Detail: truncate(body, 200)}
-	}
+	return "", ""
 }
 
 // escapeJSON 对模型名做最小转义（模型名里不应出现这些字符，但探活体要能安全拼接）。
