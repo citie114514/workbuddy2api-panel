@@ -3,6 +3,44 @@
 本文件是 GitHub Release 正文的数据源：打 `v*` tag 发版时，CI 自动提取对应章节写入发行说明。
 格式：`## vX.Y.Z（日期）` 起头，下一个 `## ` 结尾。新版本发版前在文件顶部追加章节。
 
+## v1.18.1（2026-12-21）
+
+### 修复：面板配置页补上模型可用性与回退控件（此前只有后端认这些键）
+
+v1.18.0 新增的 `models.availability.*`（总开关 / 主动探活 / TTL / 升级阈值）与
+`pool.model_fallback_enabled` / `pool.model_fallback` 此前只在 Go 配置结构与
+`config.json` 里生效；面板「配置」页由 `app.js` 的 `CFG_MAP` + `index.html` 表单渲染，
+未加入映射的键不会显示，于是页面上看不出任何变化。
+
+- 配置页新增分组「模型可用性与回退」：`模型可用性自动探测`、`允许主动探活（POST /model_probe）`、
+  `模型缺失判定有效期`、`套餐无权判定有效期`、`升级为池级不可用所需账号数`、
+  `配额耗尽自动回退到付费兄弟型号`、`回退映射（JSON 对象）`。
+- 回退映射回填为 JSON 文本；保存前校验必须是非数组的 JSON 对象且值全为字符串，非法即拦截
+  （不再静默丢弃）；空串沿用现值。
+- TTL 字段接入前端 Go 时长即时校验。
+- 已有配置无需迁移：表单按 `CFG_MAP` 回填，后端 `saveConfig` 深合并保留未提交的键。
+
+### 修复：「hy4 还是那么多」——按客户端可选集合隐藏内部/实验模型
+
+`/v3/config` 的 `data.models` 是全量目录（含 `hy4dev1128a-exp1`、`hy4ctrl`、`hy4flashctrl`、
+`hy4-preview-ctrl`、`hy4dev1130b-exp4` 等内部实验版本），客户端下拉框只展示
+`data.agents` 各 agent 的 `models` 并集（以及试用横幅 `ModelTrialBanner` 里的 modelId）。
+本仓库此前不解析 `data.agents`，把全量目录原样透出，导致 `/v1/models` 与面板「模型与档位」
+出现 16 个 CN hy4 条目（叠加 global 共 20 个）。
+
+- 移植 [jin66god/workbuddy2api-panel](https://github.com/jin66god/workbuddy2api-panel)
+  的 `applyModelVisibility`（MIT）：解析 `data.agents` 并集 ∪ 试用横幅 modelId，集合外的条目
+  只标 `ModelInfo.Hidden=true`（能力信息保留，直连该 id 仍可用），CN `fetchV3Models` 与
+  global `probeGlobalModels` 在出列表时跳过 `Hidden`。
+- 上游未下发 `agents`/集合为空时不标任何条目（回退为照旧全量，避免清空目录）。
+- 新增 `internal/upstream/v3_visibility_test.go`：集合外标 Hidden、空集合不清空、以及
+  `/v3/config` 端到端只列可见模型（含试用横幅模型）。
+
+### 测试
+
+- 新增/更新：`TestModelProbeRespectsSwitches`、`TestConfigFormMatchesCFGMap`（表单 ↔
+  CFG_MAP 一一对应）在本版本重新校验通过。
+
 ## v1.18.0（2026-12-19）
 
 ### 新增：模型/套餐可用性自动探测（`internal/modelavail`）

@@ -1154,6 +1154,35 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         </div>
 
         <div class="box">
+          <header><h3>模型可用性与回退</h3></header>
+          <div class="pad">
+            <div class="grid2">
+              <div class="switch"><span class="lb">模型可用性自动探测</span>
+                <input type="checkbox" name="models_availability_enabled"></div>
+              <div class="switch"><span class="lb">允许主动探活（POST /model_probe）</span>
+                <input type="checkbox" name="models_availability_probe_enabled"></div>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">模型缺失判定有效期</span>
+                <input name="models_availability_missing_ttl" placeholder="24h">
+                <span class="hint">11102 命中后维持多久（Go 时长），到期复验</span></label>
+              <label class="fld"><span class="lb">套餐无权判定有效期</span>
+                <input name="models_availability_denied_ttl" placeholder="6h">
+                <span class="hint">11158 命中后维持多久（Go 时长），到期复验</span></label>
+              <label class="fld"><span class="lb">升级为池级不可用所需账号数</span>
+                <input name="models_availability_denied_accounts" type="number" min="1" placeholder="2">
+                <span class="hint">多少个不同账号命中 11158 才判该模型不可用</span></label>
+            </div>
+            <div class="hr"></div>
+            <div class="switch"><span class="lb">配额耗尽自动回退到付费兄弟型号</span>
+              <input type="checkbox" name="model_fallback_enabled"></div>
+            <label class="fld"><span class="lb">回退映射（JSON 对象）</span>
+              <input name="model_fallback" placeholder='{"global:deepseek-v4.1-flash":"deepseek-v4.1-flash-sg"}'>
+              <span class="hint">键 "realm:model"，值为同域目标型号；{} = 用上游声明与内置规则。自定义优先于上游声明</span></label>
+          </div>
+        </div>
+
+        <div class="box">
           <header><h3>上游与高级</h3></header>
           <div class="pad">
             <div class="grid3">

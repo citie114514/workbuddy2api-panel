@@ -196,6 +196,9 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 			ids := make([]string, 0, len(byID))
 			outInfos := make([]ModelInfo, 0, len(byID))
 			for _, mi := range byID {
+				if mi.Hidden {
+					continue // 客户端下拉框里没有的条目：能力保留，不进列表
+				}
 				if nonChatModel(mi.ID, mi.MaxTokens, mi.Tags) {
 					continue
 				}

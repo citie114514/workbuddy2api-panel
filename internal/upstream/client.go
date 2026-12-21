@@ -1615,6 +1615,14 @@ type ModelInfo struct {
 	PromoCredits string   // 折扣后倍率原文（如 "0x" / "0.50x"），仅展示
 	PromoLabel   string   // 徽章文案（限时免费 / 夜间折扣 / 错峰使用）
 	PromoNote    string   // hover 说明原文（含时段/日期描述）
+
+	// Hidden 该条目只在 /v3/config 的全量 data.models 里、不在客户端可选集合
+	// （data.agents 各 agent 的 models 并集 ∪ 试用横幅 modelId）中：内部档位别名
+	// （auto/balanced-model/deep-model…）、代码补全模型、实验/开发版本（如 hy4dev*、
+	// hy4*ctrl、hy4-preview-exp）。能力信息保留（直连该 id 仍可用），但不进模型列表
+	// —— 否则面板与 /v1/models 会列出客户端下拉框里根本没有的模型。
+	// 移植自 jin66god/workbuddy2api-panel 的 applyModelVisibility（MIT）。
+	Hidden bool
 }
 
 // dynModelEntry 上游模型目录（CN /console 与 global /v2 同构）的单条模型解析形态，
@@ -1902,6 +1910,9 @@ func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
 	c.storePaidTwin(a.Realm(), twins)
 	out := make([]ModelInfo, 0, len(byID))
 	for _, mi := range byID {
+		if mi.Hidden {
+			continue // 客户端下拉框里没有的条目：能力保留，不进列表
+		}
 		if nonChatModel(mi.ID, mi.MaxTokens, mi.Tags) {
 			continue
 		}
@@ -1911,6 +1922,33 @@ func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
 		return nil, fmt.Errorf("v3/config returned empty models")
 	}
 	return out, nil
+}
+
+// applyModelVisibility 按客户端可选集合标记 Hidden（移植自 jin66god/workbuddy2api-panel，MIT）。
+//
+// visible 为空（上游没下发 agents）时一个都不标——宁可照旧全量，也不要因为响应
+// 缺字段把整张目录清空。命中 invisible 的条目只标记、不删除：直连这些 id 的请求
+// 仍要用它的能力信息做档位降级，只是不进入 /v1/models 与面板模型列表。
+func applyModelVisibility(out map[string]ModelInfo, visible []string) {
+	if len(out) == 0 || len(visible) == 0 {
+		return
+	}
+	keep := make(map[string]bool, len(visible))
+	for _, id := range visible {
+		if id = strings.TrimSpace(id); id != "" {
+			keep[id] = true
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	for id, mi := range out {
+		if keep[id] {
+			continue
+		}
+		mi.Hidden = true
+		out[id] = mi
+	}
 }
 
 // v3ModelPromotion /v3/config data.modelPromotions 单条优惠定义（2026-09-23 实测
@@ -2292,6 +2330,13 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 		Code int `json:"code"`
 		Data struct {
 			Models []dynModelEntry `json:"models"`
+			// Agents 官方客户端的 agent 模型可选集合（cli / desktop / …）。
+			// data.models 是全量目录（含实验/内部版本），客户端下拉框只展示
+			// agents 并集里的模型——见 applyModelVisibility。
+			Agents []struct {
+				Name   string   `json:"name"`
+				Models []string `json:"models"`
+			} `json:"agents"`
 			// 试用模型横幅：上游把「N 天免费试用」的模型放在这里，**不在 data.models 里**。
 			// 实测 global 侧 hy4-preview-f 只出现在此（modelId=hy4-preview-f、
 			// targetModelId=hy4-preview、trialDays=14），纯 data.models 解析会漏掉它。
@@ -2359,6 +2404,20 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 	// 倍率，如 hy4-preview-f 的 x0.29），而 WorkBuddy 客户端显示的是生效价（试用/
 	// 折扣窗口内 factor 打折）——面板据此展示「生效价 + 标签 + 牌价」。
 	applyModelPromotions(out, env.Data.ModelPromotions)
+	// 可见集合 = agents 并集 ∪ 试用横幅模型；其余标 Hidden（保留能力、不进列表）。
+	// 这是「hy4 还是那么多」的根因：此前不解析 agents，整份 data.models 里连
+	// hy4dev*/hy4*ctrl 这类内部实验版本都透出到 /v1/models 与面板。
+	// 移植自 jin66god/workbuddy2api-panel 的 applyModelVisibility（MIT）。
+	var visible []string
+	for _, ag := range env.Data.Agents {
+		visible = append(visible, ag.Models...)
+	}
+	for _, b := range env.Data.ProductFeaturesConfig.ModelTrialBanner.Banners {
+		if id := strings.TrimSpace(b.ModelID); id != "" {
+			visible = append(visible, id)
+		}
+	}
+	applyModelVisibility(out, visible)
 
 	if len(out) == 0 {
 		return nil, nil, fmt.Errorf("v3/config returned empty models")

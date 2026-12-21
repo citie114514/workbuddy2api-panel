@@ -1174,6 +1174,13 @@ const CFG_MAP = {
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
   request_client_info: ['logging', 'request_client_info'],
+  models_availability_enabled: ['models', 'availability', 'enabled'],
+  models_availability_probe_enabled: ['models', 'availability', 'probe_enabled'],
+  models_availability_missing_ttl: ['models', 'availability', 'missing_ttl'],
+  models_availability_denied_ttl: ['models', 'availability', 'denied_ttl'],
+  models_availability_denied_accounts: ['models', 'availability', 'denied_accounts'],
+  model_fallback_enabled: ['pool', 'model_fallback_enabled'],
+  model_fallback: ['pool', 'model_fallback'],
 };
 /* 「覆盖型」文本字段：空串本身是有意义的取值（= 回落到内置默认），必须照发。
  *
@@ -1206,6 +1213,7 @@ async function loadConfig() {
       if (!el) continue;
       const v = dig(cfgLoaded, path);
       if (el.type === 'checkbox') el.checked = !!v;
+      else if (name === 'model_fallback') el.value = JSON.stringify(v || {});
       else if (Array.isArray(v)) el.value = v.join(', ');
       else el.value = v == null ? (name.startsWith('strategy_') ? 'weighted_random' : '') : v;
     }
@@ -1224,7 +1232,10 @@ function collectConfig() {
     else {
       const raw = el.value.trim();
       // 覆盖型字段空串照发（见 CLEARABLE_CFG）；其余空 = 不下发。
-      if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
+      if (name === 'model_fallback') {
+        try { v = JSON.parse(raw); } catch (e) { v = undefined; }
+      }
+      else if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
       else if (raw === '') v = CLEARABLE_CFG.has(name) ? '' : undefined;
       else if (name.endsWith('_hours')) v = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
       else v = raw;
@@ -1240,7 +1251,7 @@ function collectConfig() {
 const DURATION_RE = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
 const DURATION_FIELDS = ['soft_rate', 'soft_rate_max', 'breaker_cooldown', 'breaker_cooldown_max',
   'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'expiring_soon', 'ttl',
-  'keepalive_refresh_window'];
+  'keepalive_refresh_window', 'models_availability_missing_ttl', 'models_availability_denied_ttl'];
 const DURATION_TIP = '格式应为 Go 时长：30m / 2h / 600s / 1h30m';
 function durationBad(name) {
   const el = $('cfgForm').elements[name];
@@ -1277,6 +1288,23 @@ $('cfgForm').onsubmit = async ev => {
     el.focus();
     toast('「' + (el.closest('.fld')?.querySelector('.lb')?.textContent || firstBad) + '」' + DURATION_TIP, 'err');
     return;
+  }
+  // 模型配额回退映射：必须是非空校验的 JSON 对象（键 "realm:model" → 同域目标裸名）。
+  // 空串 = 沿用现值；非法直接拦截，不静默丢弃（否则面板显示已保存但值没变）。
+  const mf = $('cfgForm').elements['model_fallback'];
+  if (mf && mf.value.trim() !== '') {
+    let mfOK = false;
+    try {
+      const o = JSON.parse(mf.value.trim());
+      mfOK = o !== null && typeof o === 'object' && !Array.isArray(o) &&
+        Object.values(o).every(x => typeof x === 'string');
+    } catch (err) { mfOK = false; }
+    mf.classList.toggle('invalid', !mfOK);
+    if (!mfOK) {
+      mf.focus();
+      toast('「模型配额回退映射」需要 JSON 对象，值均为字符串，例如 {"global:deepseek-v4.1-flash":"deepseek-v4.1-flash-sg"}', 'err');
+      return;
+    }
   }
   const btn = $('btnCfgSave');
   btn.disabled = true; btn.textContent = '保存中…';
