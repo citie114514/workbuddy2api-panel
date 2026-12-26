@@ -25,6 +25,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/scheduler"
@@ -34,13 +35,14 @@ import (
 
 // Config 面板依赖（main 装配注入）。
 type Config struct {
-	Pool      *pool.Pool
-	Upstream  *upstream.Client
-	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
-	AuthDir   string               // OAuth 登录完成后凭证落盘目录
-	APIKey    string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode string               // "upstash" / "noop"，仅观测透出
-	Version   string               // 面板版本号（展示用）
+	ModelAvailability *modelavail.Registry
+	Pool              *pool.Pool
+	Upstream          *upstream.Client
+	Scheduler         *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
+	AuthDir           string               // OAuth 登录完成后凭证落盘目录
+	APIKey            string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode         string               // "upstash" / "noop"，仅观测透出
+	Version           string               // 面板版本号（展示用）
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
@@ -468,6 +470,44 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusServiceUnavailable, "没有可用账号：请先在面板添加账号再查询")
 		return
+	}
+	for _, realm := range []string{"cn", "global"} {
+		modelavail.WarmPlans(p.cfg.Pool, p.cfg.Upstream, realm)
+	}
+	for _, entry := range out {
+		realm, id, _ := strings.Cut(entry["id"].(string), ":")
+		available := modelavail.Listable(p.cfg.ModelAvailability, p.cfg.Pool, realm, id)
+		entry["available"] = available
+		if !available {
+			if _, blocked := p.cfg.Pool.ModelHangBlocked(realm, id); blocked {
+				entry["unavailable_reason"] = "model_hang"
+			} else if len(p.cfg.Pool.AvailableUIDsForModelRealm(id, realm)) > 0 {
+				entry["unavailable_reason"] = "credit_floor"
+			} else {
+				entry["unavailable_reason"] = "no_account"
+			}
+		}
+		if need := p.cfg.Upstream.RequiredPlan(realm, id); need != "" {
+			entry["required_plan"] = need
+			if entry["unavailable_reason"] == "no_account" {
+				reason := "subscription_required"
+				for _, uid := range p.cfg.Pool.AvailableUIDsForRealm(realm) {
+					if p.cfg.Upstream.PlanAllows(uid, realm, id) {
+						reason = "no_account"
+						break
+					}
+					if !p.cfg.Upstream.PlanKnown(uid) {
+						reason = "subscription_unknown"
+					}
+				}
+				entry["unavailable_reason"] = reason
+			}
+		}
+		if reg := p.cfg.ModelAvailability; reg != nil {
+			if v := reg.Verdict(realm, id); !v.Available() {
+				entry["unavailable_reason"] = v.Status
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": out})
 }

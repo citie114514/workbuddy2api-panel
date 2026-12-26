@@ -992,6 +992,9 @@ type Client struct {
 	// chatBase/billingBase 返回 CN base，路径也走 CN（双保险，与 auth.Realm() 的开关闸呼应）。
 	GlobalEnabled bool
 
+	paywalls sync.Map // realm → map[model]requiredUserType
+	plans    sync.Map // uid → *planCache
+
 	// refreshMu/refreshInFlight 同账号 refresh 单飞（按 UID 分桶）：同一时刻只允许
 	// 一个 refresh 在途，其余调用等待并复用首个结果。上游对 refreshToken 反重放，
 	// 并发第二发会带着已被消费的 RT 撞 12153 并整链作废（issue #215：账号从此恒
@@ -2355,6 +2358,7 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 					Lines []v3RateLimitLine `json:"lines"`
 				} `json:"ModelRateLimitCap"`
 			} `json:"productFeaturesConfig"`
+			ModelTiers      []modelTier        `json:"modelTiers"`
 			ModelPromotions []v3ModelPromotion `json:"modelPromotions"`
 		} `json:"data"`
 	}
@@ -2363,6 +2367,9 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 	}
 	if env.Code != 0 {
 		return nil, nil, fmt.Errorf("v3/config code=%d", env.Code)
+	}
+	if len(env.Data.Models) > 0 {
+		c.storeTiers(a.Realm(), env.Data.ModelTiers, ua == c.v3CatalogUA(a))
 	}
 	out := make(map[string]ModelInfo, len(env.Data.Models))
 	for _, m := range env.Data.Models {
@@ -2589,6 +2596,7 @@ func (c *Client) CreditPackages(a *auth.Auth) ([]CreditPackage, int64, int64, er
 		sumSize += cp.Size
 		out = append(out, cp)
 	}
+	c.rememberPlan(a.UID, out)
 	// 面额降序：大包一眼可见，正是差异最可能出现的地方。
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Size > out[j].Size })
 	return out, sumRemain, sumSize, nil
@@ -2800,6 +2808,7 @@ func (c *Client) UserResourceSnapshot(a *auth.Auth, soon time.Duration) (remain,
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return 0, 0, 0, time.Time{}, 0, nil, fmt.Errorf("resource parse: %w", err)
 	}
+	plans := make([]CreditPackage, 0, len(resp.Response.Data.Accounts))
 	byDate := make(map[string]*ExpiryBucket)
 	for _, acct := range resp.Response.Data.Accounts {
 		r, _, size := packageRemainUsed(respAccount{
@@ -2818,11 +2827,13 @@ func (c *Client) UserResourceSnapshot(a *auth.Auth, soon time.Duration) (remain,
 		}
 		remain += r
 		total += size
-		if r <= 0 {
-			continue
-		}
 		end, ok := packageEffectiveEnd(acct.DeductionEndTime, acct.ExpiredTime, acct.PackageEndTime, acct.CycleEndTime)
-		if !ok || !end.After(now) {
+		cp := CreditPackage{Name: acct.PackageName}
+		if ok {
+			cp.ExpiresAt = end.UnixMilli()
+		}
+		plans = append(plans, cp)
+		if r <= 0 || !ok || !end.After(now) {
 			continue
 		}
 		if earliestAt.IsZero() || end.Before(earliestAt) {
@@ -2843,6 +2854,7 @@ func (c *Client) UserResourceSnapshot(a *auth.Auth, soon time.Duration) (remain,
 			expiring += r
 		}
 	}
+	c.rememberPlan(a.UID, plans)
 	dates := make([]string, 0, len(byDate))
 	for d := range byDate {
 		dates = append(dates, d)

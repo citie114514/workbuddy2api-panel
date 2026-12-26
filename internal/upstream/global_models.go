@@ -446,6 +446,16 @@ func (c *Client) globalModelsOnce(a *auth.Auth, path string) ([]string, []ModelI
 		return nil, nil, fmt.Errorf("global models status %d: %s", resp.StatusCode, truncate(string(raw), 120))
 	}
 	names, infos, _, _, err := parseGlobalModelNames(raw)
+	if err == nil && len(names) > 0 {
+		var env struct {
+			Data struct {
+				Tiers []modelTier `json:"modelTiers"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &env) == nil {
+			c.storeTiers(a.Realm(), env.Data.Tiers, false)
+		}
+	}
 	return names, infos, err
 }
 
@@ -509,7 +519,7 @@ func parseGlobalModelNames(raw []byte) (names []string, infos []ModelInfo, effor
 			if id == "" {
 				id = m.Name
 			}
-			if id == "" || m.Disabled {
+			if id == "" || m.Disabled || nonChatModel(id, m.MaxOutputTokens, m.Tags) {
 				continue
 			}
 			out = append(out, id)
@@ -541,7 +551,7 @@ func parseGlobalModelNames(raw []byte) (names []string, infos []ModelInfo, effor
 	if json.Unmarshal(arr, &strs) == nil {
 		out := make([]string, 0, len(strs))
 		for _, id := range strs {
-			if id = strings.TrimSpace(id); id != "" {
+			if id = strings.TrimSpace(id); id != "" && !nonChatModel(id, 0, nil) {
 				out = append(out, id)
 			}
 		}
@@ -561,7 +571,7 @@ func parseGlobalModelNames(raw []byte) (names []string, infos []ModelInfo, effor
 	for _, item := range items {
 		switch v := item.(type) {
 		case string: // 混合数组里的裸 ID：按窄表条目处理
-			if id := strings.TrimSpace(v); id != "" {
+			if id := strings.TrimSpace(v); id != "" && !nonChatModel(id, 0, nil) {
 				out = append(out, id)
 				infos = append(infos, ModelInfo{ID: id})
 			}
@@ -650,6 +660,16 @@ func parseGlobalModelLoose(obj map[string]any) (ModelInfo, bool) {
 		ContextWindow:  num("maxInputTokens", "contextWindow"),
 		MaxTokens:      num("maxOutputTokens", "maxTokens"),
 		MaxAllowedSize: num("maxAllowedSize"),
+	}
+	if tags, ok := obj["tags"].([]any); ok {
+		for _, raw := range tags {
+			if tag, ok := raw.(string); ok {
+				mi.Tags = append(mi.Tags, tag)
+			}
+		}
+	}
+	if nonChatModel(id, mi.MaxTokens, mi.Tags) {
+		return ModelInfo{}, false
 	}
 	mi.SupportsReasoning, _ = obj["supportsReasoning"].(bool)
 	mi.SupportsImages, _ = obj["supportsImages"].(bool)

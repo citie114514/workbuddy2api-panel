@@ -106,8 +106,8 @@ func main() {
 	p.SetCreditFloor(cfg.Pool.CreditFloor)               // 积分保底（默认 0 = 关闭）
 	p.SetWeights(cfg.Pool.IdleWeightPerHour, cfg.Pool.IdleWeightMax)
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring)
-	p.SetExpiringWindow(cfg.ExpiringSoonDur)               // 快过期主窗口（pool.expiring_soon，默认 7 天；主窗口无积分时选号自动放宽到 14 天）
-	p.SetCrossDomainFallback(cfg.Pool.CrossDomainFallback) // 裸名跨域回退（issue #135，默认关闭）
+	p.SetExpiringWindow(cfg.ExpiringSoonDur)                                  // 快过期主窗口（pool.expiring_soon，默认 7 天；主窗口无积分时选号自动放宽到 14 天）
+	p.SetCrossDomainFallback(cfg.Pool.CrossDomainFallback)                    // 裸名跨域回退（issue #135，默认关闭）
 	p.SetModelFallback(cfg.Pool.ModelFallbackEnabled, cfg.Pool.ModelFallback) // 模型付费回退（默认开启）
 	_ = p.SetScheduling(cfg.Pool.Strategy, cfg.Pool.AccountOrder)
 
@@ -325,17 +325,18 @@ func main() {
 	log.Printf("[credithist] 积分历史已启用: %s", stateSibling(cfg.StateFile, "credit-history.json"))
 
 	pn := panel.New(panel.Config{
-		Pool:        p,
-		Usage:       rec,
-		RequestLog:  requestLog,
-		Upstream:    up,
-		Scheduler:   sch,
-		AuthDir:     cfg.AuthDir,
-		APIKey:      cfg.APIKey,
-		RedisMode:   redisMode,
-		StickyCount: sessCount,
-		Version:     appVersion,
-		Live:        live,
+		ModelAvailability: avail,
+		Pool:              p,
+		Usage:             rec,
+		RequestLog:        requestLog,
+		Upstream:          up,
+		Scheduler:         sch,
+		AuthDir:           cfg.AuthDir,
+		APIKey:            cfg.APIKey,
+		RedisMode:         redisMode,
+		StickyCount:       sessCount,
+		Version:           appVersion,
+		Live:              live,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),
@@ -597,8 +598,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetCreditFloor(newCfg.Pool.CreditFloor)               // 积分保底热生效（0 = 关闭）
 	p.SetWeights(newCfg.Pool.IdleWeightPerHour, newCfg.Pool.IdleWeightMax)
 	p.SetPreferExpiring(newCfg.Pool.PreferExpiring)
-	p.SetExpiringWindow(newCfg.ExpiringSoonDur)               // 快过期主窗口热生效
-	p.SetCrossDomainFallback(newCfg.Pool.CrossDomainFallback) // 裸名跨域回退热生效（issue #135）
+	p.SetExpiringWindow(newCfg.ExpiringSoonDur)                                     // 快过期主窗口热生效
+	p.SetCrossDomainFallback(newCfg.Pool.CrossDomainFallback)                       // 裸名跨域回退热生效（issue #135）
 	p.SetModelFallback(newCfg.Pool.ModelFallbackEnabled, newCfg.Pool.ModelFallback) // 模型付费回退热生效
 	// 可用性台账策略热生效（models.availability）：开关/TTL/阈值改动下次判定即生效，
 	// 不清空已观测条目（重新打开立刻恢复，直到条目按各自 TTL 过期）。

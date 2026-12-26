@@ -423,7 +423,7 @@ func (p *Pool) AvailableUIDsForModel(model string) []string {
 	now := time.Now()
 	uids := make([]string, 0, len(p.byUID))
 	for uid, e := range p.byUID {
-		if !e.healthyForModel(now, model) {
+		if !p.hasPlan(e, model) || !e.healthyForModel(now, model) {
 			continue
 		}
 		if p.inFlightFull(e) {
@@ -460,7 +460,7 @@ func (p *Pool) PickStickyForModel(uid, model string) (*auth.Auth, StickyPickResu
 		return nil, StickyUnusable
 	}
 	now := time.Now()
-	if !e.stickyHealthyForModel(now, model) {
+	if !p.hasPlan(e, model) || !e.stickyHealthyForModel(now, model) {
 		return nil, StickyUnusable
 	}
 	if p.floorBlockedForRealmModel(e, model, e.a.Realm(), now) {

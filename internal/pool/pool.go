@@ -60,6 +60,7 @@ type Pool struct {
 	// 循环依赖与分层破坏），nil 时倍率兜底不生效（退化为仅本地台账判定）。
 	// 仅在持 p.mu 时由 floorBlockedForModel 调用；回调不得反向调用 Pool 方法。
 	modelRateOf func(realm, model string) string
+	planAllows  func(uid, realm, model string) bool
 	// 加权路由的闲置补偿调优（SetWeights 注入；默认值见 defaultIdle*）。
 	idleWeightPerHour float64
 	idleWeightMax     float64
@@ -354,6 +355,16 @@ func (p *Pool) SetCreditFloor(n int64) {
 	if n >= 0 {
 		p.creditFloor = n
 	}
+}
+
+// SetPlanCheck 注册只读订阅判断。持池锁调用，回调不得访问网络。
+func (p *Pool) SetPlanCheck(check func(uid, realm, model string) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.planAllows = check
+}
+func (p *Pool) hasPlan(e *entry, model string) bool {
+	return model == "" || p.planAllows == nil || p.planAllows(e.a.UID, e.a.Realm(), model)
 }
 
 // SetModelRateOf 注入上游目录积分倍率查表（main 用 upstream.Client.ModelRate 装配）。

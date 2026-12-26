@@ -170,3 +170,16 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestGlobalCatalogExcludesMedia(t *testing.T) {
+	for _, raw := range []string{
+		`{"data":{"models":[{"id":"chat"},{"id":"image","tags":["text-to-image"]},{"id":"video","tags":["image-to-video"]}]}}`,
+		`{"data":{"models":["chat",{"id":"video","tags":["text-to-video"]}]}}`,
+		`{"data":{"models":["chat","completion-test"]}}`,
+	} {
+		ids, _, _, _, err := parseGlobalModelNames([]byte(raw))
+		if err != nil || len(ids) != 1 || ids[0] != "chat" {
+			t.Fatalf("models=%v err=%v", ids, err)
+		}
+	}
+}

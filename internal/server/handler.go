@@ -156,6 +156,9 @@ type Handler struct {
 
 // NewHandler 构建 handler。
 func NewHandler(cfg Config) *Handler {
+	if cfg.Pool != nil && cfg.Upstream != nil {
+		cfg.Pool.SetPlanCheck(cfg.Upstream.PlanAllows)
+	}
 	if cfg.MaxRotate <= 0 {
 		cfg.MaxRotate = 3
 	}
@@ -472,8 +475,10 @@ func (h *Handler) modelList() []map[string]any {
 	out := make([]map[string]any, 0)
 	// models.hidden 黑名单：快照外提，避免逐条目重复 Load。
 	hidden := h.loadLive().HiddenModels
-	for _, mi := range h.fetchDynamicModels() {
-		if _, ok := hidden["cn:"+mi.ID]; ok {
+	cnModels := h.fetchDynamicModels()
+	modelavail.WarmPlans(h.cfg.Pool, h.cfg.Upstream, "cn")
+	for _, mi := range cnModels {
+		if _, ok := hidden["cn:"+mi.ID]; ok || !modelavail.Listable(h.cfg.ModelAvailability, h.cfg.Pool, "cn", mi.ID) {
 			continue
 		}
 		entry := map[string]any{
@@ -502,7 +507,7 @@ func (h *Handler) modelList() []map[string]any {
 				entry["reasoning_default_effort"] = def
 			}
 		}
-		h.annotateModelAvailability(entry, "cn", mi.ID)
+
 		out = append(out, entry)
 	}
 	// global 模型名单：仅 GlobalEnabled=true 时列出（逃生门）。
@@ -511,6 +516,7 @@ func (h *Handler) modelList() []map[string]any {
 		// global 域 effort 能力三级查找：探测下发桶（权威）→ 静态兜底表 → 省略。
 		// 先 fetchGlobalModels（内部探测并落 effort 桶），再按 id 取快照。
 		globalIDs, globalAccount := h.fetchGlobalModels()
+		modelavail.WarmPlans(h.cfg.Pool, h.cfg.Upstream, "global")
 		// 探测对象形态的全字段条目（与 fetchGlobalModels 共享同一次探测缓存）：
 		// 命中 id 才透出富字段；窄表/失败 → nil，按裸 ID 条目输出（不编造字段）。
 		// globalAccount 为 nil（无 global 号）时返回 nil，跳过富字段映射。
@@ -520,7 +526,7 @@ func (h *Handler) modelList() []map[string]any {
 		}
 		globalEfforts, globalDefaults := h.cfg.Upstream.GlobalEffortSnapshot()
 		for _, id := range globalIDs {
-			if _, ok := hidden["global:"+id]; ok {
+			if _, ok := hidden["global:"+id]; ok || !modelavail.Listable(h.cfg.ModelAvailability, h.cfg.Pool, "global", id) {
 				continue
 			}
 			entry := map[string]any{
@@ -545,7 +551,7 @@ func (h *Handler) modelList() []map[string]any {
 					entry["reasoning_default_effort"] = def
 				}
 			}
-			h.annotateModelAvailability(entry, "global", id)
+
 			out = append(out, entry)
 		}
 	}
@@ -822,6 +828,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.cfg.Upstream.RequiredPlan(realm, bareModel) != "" {
+		modelavail.WarmPlans(h.cfg.Pool, h.cfg.Upstream, realm)
+	}
 	// 模型可用性台账：已判定该 (域, 模型) 不可用的请求直接跳过，不再逐号白打。
 	// 判定来源是真实请求的模型级拒绝（11102/11158）或主动探活结果；未判定过
 	// （台账无条目 / 已过期）按可用处理，行为与引入本机制前完全一致。
@@ -2272,25 +2281,6 @@ func (h *Handler) noteRiskSignal(uid string, kind upstream.ErrKind, body, model 
 			n.Report("account_fault", "账号级故障："+upstream.AccountFaultReason(body), detail)
 		}
 	}
-}
-
-// annotateModelAvailability 把可用性台账的结论追加到 /v1/models 条目上。
-//
-// 只**新增**字段：available / unavailable_reason / unavailable_until。既有字段与
-// 结构一字不动（命令、字段、链接、返回格式保持稳定），客户端读不到这些字段也不受影响。
-// 判定未落地或已过期（视为可用）时什么都不加。
-func (h *Handler) annotateModelAvailability(entry map[string]any, realm, model string) {
-	reg := h.cfg.ModelAvailability
-	if reg == nil {
-		return
-	}
-	v := reg.Verdict(realm, model)
-	if !v.Known || v.Available() {
-		return
-	}
-	entry["available"] = false
-	entry["unavailable_reason"] = v.Status
-	entry["unavailable_until"] = v.Until.Format(time.RFC3339)
 }
 
 // observeModelDenied 把模型级拒绝记进可用性台账（modelavail 为空时零开销）。

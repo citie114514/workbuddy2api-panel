@@ -492,7 +492,7 @@ Claude Code 一致——**Anthropic 协议要求 `max_tokens` 必填**，所以�
 | `upstream.user_agent` | 空 | 出站 User-Agent 覆盖（空 = 现状 `CLI/2.63.2 CodeBuddy/2.63.2`）。官网「使用端」列按出站 UA 服务端归因；官方 WorkBuddy 桌面 UA 为 `WorkBuddy/<version>`，需要时可配 |
 | `features.sanitize_blacklist_fingerprints` | `true` | 出站请求体黑名单指纹脱敏 |
 | `models.hidden` | `[]` | 模型黑名单：不对外暴露的模型。裸名=两域都藏；`"cn:xxx"`/`"global:xxx"`=只藏该域。`GET /v1/models` 列表过滤 + `POST /v1/chat/completions` 点名拒绝（400 `model_unavailable`）。面板保存后热生效 |
-| `models.availability.enabled` | `true` | **模型/套餐可用性自动探测总开关**。true = 从真实请求的模型级拒绝（`11102` 该域无此模型 / `11158` 套餐无权）被动学习，`/v1/models` 条目追加 `available:false`、chat 入口跳过已判定不可用的 `(域, 模型)`；false = 完全回到引入前行为（不观测、不追加字段、不跳过，`POST /model_probe` 返回 403 `model_availability_disabled`）。热生效 |
+| `models.availability.enabled` | `true` | **模型/套餐可用性自动探测总开关**。true = 从真实请求的模型级拒绝（`11102` 该域无此模型 / `11158` 套餐无权）被动学习，`/v1/models` 过滤台账判定不可用的模型、chat 入口跳过已判定不可用的 `(域, 模型)`；false = 关闭台账观测与拦截（仍检查订阅和账号状态，`POST /model_probe` 返回 403 `model_availability_disabled`）。热生效 |
 | `models.availability.probe_enabled` | `true` | **主动探活端点开关**：只控制 `POST /model_probe`（关闭返回 403 `model_probe_disabled`），不影响被动观测 |
 | `models.availability.missing_ttl` | `24h` | `11102`（该域无此模型）判定的有效期；到期复验。空串回落默认，非正时长报错（关停用 `enabled=false`） |
 | `models.availability.denied_ttl` | `6h` | `11158`（账号套餐无权）判定的有效期；官方免费计划可能调整，窗口比 `11102` 短 |
@@ -889,7 +889,7 @@ http://127.0.0.1:7863/panel/
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
 | `POST /v1/chat/completions` | Bearer（`api_key` 非空时） | OpenAI 兼容补全；流式/非流式；请求体上限 8 MiB |
-| `GET /v1/models` | Bearer（`api_key` 非空时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时）。被可用性台账判定不可用的条目**追加** `available:false` / `unavailable_reason` / `unavailable_until`（既有字段与结构不变） |
+| `GET /v1/models` | Bearer（`api_key` 非空时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时）。仅返回当前至少一个账号可调度、且未被台账或熔断拦截的模型。按上游 `modelTiers.accessMode=paywall` 与有效订阅包匹配，订阅优先不限制免费账号。无法确认套餐时隐藏需订阅模型。面板保留目录和不可用原因。列表反映查询时状态，不能保证后续请求一定成功 |
 | `GET /status` | Bearer（`api_key` 非空时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性）+ `model_locks`（按「域 + 模型」聚合的限流视图：可选 / 总数、锁定账号数、`state`、最早解锁与全池解锁时间、限流原因；无锁定为空） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
 | `POST /model_probe` | Bearer（`api_key` 非空时） | **主动探活**一个 (域, 模型)：发最小请求判定当前是否可用（`alive` / `model_missing` / `plan_denied` / `unknown`），写进可用性台账；默认不自动触发，由运维按需调用。请求体 `{"realm":"cn","model":"hy3"}` |

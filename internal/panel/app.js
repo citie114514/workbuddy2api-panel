@@ -744,22 +744,37 @@ function mdSortList(list, f) {
   return out;
 }
 
-// mdAvailabilityOf 合成 Global 模型当前可用性：模型锁优先于最近请求结果。
-// 只返回有真实本地证据的状态；目录中存在但从未请求过的模型标为“待验证”，
-// 避免把“上游列出了模型”误当成“当前账号有权限”。
+// 优先使用服务端当前权限与选号结论。旧面板接口缺字段时回退到历史请求。
 function mdAvailabilityOf(m, locks, recent) {
   const id = String((m && m.id) || '');
-  if (!id.startsWith('global:')) return null;
+  const realm = id.split(':')[0];
+  if (realm !== 'global' && typeof m.available !== 'boolean') return null;
+  if (m.available === false) {
+    switch (m.unavailable_reason) {
+      case 'credit_floor': return { key: 'floor', label: '积分保底', cls: 'warn', tip: '可选账号余额低于保底值，暂停使用收费模型' };
+      case 'model_hang': return { key: 'hang', label: '暂时熔断', cls: 'warn', tip: '上游连续超时，恢复后自动重新列出' };
+      case 'subscription_required': return { key: 'subscription', label: '需订阅', cls: 'warn', tip: '当前可用账号不满足订阅要求 · ' + m.required_plan };
+      case 'subscription_unknown': return { key: 'unknown', label: '订阅未确认', cls: 'mute', tip: '尚未识别有效订阅包，暂不向 Agent 提供' };
+      case 'plan_denied': return { key: 'denied', label: '无权限', cls: 'bad', tip: '上游已拒绝当前套餐' };
+      case 'model_missing': return { key: 'missing', label: '上游无此模型', cls: 'bad', tip: '上游已返回模型不存在' };
+    }
+  }
   locks = Array.isArray(locks) ? locks : mdLocks;
   recent = Array.isArray(recent) ? recent : mdRecent;
-  const bare = id.slice('global:'.length);
-  const lock = locks.find(r => r && r.realm === 'global' && r.model === bare);
+  const bare = id.slice(realm.length + 1);
+  const lock = locks.find(r => r && r.realm === realm && r.model === bare);
+  if (m.available === true && (!lock || lock.state !== 'partial')) {
+    return { key: 'ok', label: '可用', cls: 'ok', tip: m.required_plan ? '有账号满足订阅条件并可接单' : '上游未声明订阅限制，当前有可用账号' };
+  }
+  if (m.available === false && (!lock || lock.state === 'partial')) {
+    return { key: 'starved', label: '暂不可用', cls: 'mute', tip: '当前没有符合权限、积分保底及调度条件的账号' };
+  }
   if (lock) {
     const reason = String(lock.reason || '').trim();
     const lower = reason.toLowerCase();
     if (lock.state === 'partial') {
       return { key: 'partial', label: '部分可用', cls: 'warn',
-        tip: '仍有 ' + Number(lock.servable || 0) + ' 个 global 账号可服务；已锁 ' + Number(lock.locked || 0) + ' 个' + (reason ? '；' + reason : '') };
+        tip: '仍有 ' + Number(lock.servable || 0) + ' 个账号可服务；已锁 ' + Number(lock.locked || 0) + ' 个' + (reason ? '；' + reason : '') };
     }
     if (lock.state === 'starved') {
       return { key: 'starved', label: '账号暂不可用', cls: 'mute',
@@ -767,7 +782,7 @@ function mdAvailabilityOf(m, locks, recent) {
     }
     if (lower.startsWith('11158') || lower.includes('not allowed for user type')) {
       return { key: 'denied', label: '无权限', cls: 'bad',
-        tip: '当前 global 账号类型不支持该模型' + (reason ? '；' + reason : '') };
+        tip: '当前账号类型不支持该模型' + (reason ? '；' + reason : '') };
     }
     if (lower.startsWith('11102') || lower.includes('service info not found')) {
       return { key: 'missing', label: '上游无此模型', cls: 'bad',

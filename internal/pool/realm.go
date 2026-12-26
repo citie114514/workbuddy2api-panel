@@ -46,7 +46,7 @@ func (p *Pool) ServableForModelRealm(model, realm string) int {
 		if realm != "" && e.a.Realm() != realm {
 			continue
 		}
-		if !e.healthyForModel(now, model) {
+		if !p.hasPlan(e, model) || !e.healthyForModel(now, model) {
 			continue
 		}
 		if p.inFlightFull(e) {
@@ -77,7 +77,7 @@ func (p *Pool) WeightedAvailableUIDsForModelRealm(model, realm string) []string 
 		if realm != "" && e.a.Realm() != realm {
 			continue
 		}
-		if !e.healthyForModel(now, model) {
+		if !p.hasPlan(e, model) || !e.healthyForModel(now, model) {
 			continue
 		}
 		if p.inFlightFull(e) {
@@ -116,7 +116,7 @@ func (p *Pool) StickyEligibleForModelRealm(uid, model, realm string) bool {
 	if !ok || (realm != "" && e.a.Realm() != realm) {
 		return false
 	}
-	return e.stickyHealthyForModel(time.Now(), model)
+	return p.hasPlan(e, model) && e.stickyHealthyForModel(time.Now(), model)
 }
 
 // AvailableUIDsForModelRealm 同 AvailableUIDsForModel，但仅返回 Realm()==realm 的账号
@@ -130,7 +130,7 @@ func (p *Pool) AvailableUIDsForModelRealm(model, realm string) []string {
 		if realm != "" && e.a.Realm() != realm {
 			continue
 		}
-		if !e.healthyForModel(now, model) {
+		if !p.hasPlan(e, model) || !e.healthyForModel(now, model) {
 			continue
 		}
 		if p.inFlightFull(e) {

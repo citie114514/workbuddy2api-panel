@@ -476,6 +476,10 @@ const deniedTag = ctx.mdAvailabilityTag(model('global:gpt-5.6-sol'));
 process.stdout.write(JSON.stringify({
   cn: ctx.mdAvailabilityOf(model('cn:glm-5.3'), [], []),
   unknown: state(model('global:unknown'), [], []),
+  floor: state({id:'global:paid',available:false,unavailable_reason:'credit_floor'}, [], []),
+  paid: state({id:'global:gpt',available:false,required_plan:'standard',unavailable_reason:'subscription_required'}, [], success),
+  priority: state({id:'cn:priority',available:true}, [], []),
+  open: state({id:'global:open',available:true}, [], []),
   denied: state(model('global:gpt-5.6-sol'), [{ realm: 'global', model: 'gpt-5.6-sol', state: 'locked', reason: '11158 model not allowed for account type' }], []),
   missing: state(model('global:auto-chat'), [{ realm: 'global', model: 'auto-chat', state: 'locked', reason: '11102 service info not found' }], []),
   partial: state(model('global:glm-5.3'), [{ realm: 'global', model: 'glm-5.3', state: 'partial', reason: '6004 model rate limit' }], []),
@@ -497,7 +501,7 @@ process.stdout.write(JSON.stringify({
 	if err != nil {
 		t.Fatalf("model availability node test failed: %v\n%s", err, out)
 	}
-	const want = `{"cn":null,"unknown":"unknown","denied":"denied","missing":"missing","partial":"partial","starved":"starved","rate":"rate","upstream":"upstream","ok":"ok","deniedTag":true}`
+	const want = `{"cn":null,"unknown":"unknown","floor":"floor","paid":"subscription","priority":"ok","open":"ok","denied":"denied","missing":"missing","partial":"partial","starved":"starved","rate":"rate","upstream":"upstream","ok":"ok","deniedTag":true}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("model availability=%s want %s", out, want)
 	}
