@@ -3,6 +3,7 @@ package server
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,5 +98,45 @@ func TestGateway401DeadDisablesAtThird(t *testing.T) {
 	st, _ := p.Status("u1")
 	if !st.Disabled || st.DisabledReason != "gateway 401 refresh rejected" {
 		t.Fatalf("third explicit rejection must disable: %+v", st)
+	}
+}
+
+func TestGateway401ChatRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refresh int
+		retry   int
+		chats   int
+	}{
+		{"recovered", 200, 200, 2}, {"still unauthorized", 200, 401, 2}, {"rejected", 400, 0, 1}, {"unavailable", 503, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &auth.Auth{UID: "u1", AccessToken: "old-at", RefreshToken: "rt", ExpiresAt: 9999999999, FilePath: filepath.Join(t.TempDir(), "auth.json")}
+			p := testPoolWith(a)
+			c := gatewayVerifyClient(200, "")
+			chats, refreshes := 0, 0
+			c.HTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				status, body := 401, "<html>401 Authorization Required</html>"
+				if strings.HasSuffix(r.URL.Path, "/token/refresh") {
+					refreshes++
+					status, body = tc.refresh, `{"code":12153,"msg":"refresh token invalid"}`
+					if status == 200 {
+						body = `{"code":0,"data":{"accessToken":"new-at","refreshToken":"new-rt","expiresIn":7200}}`
+					}
+				} else {
+					chats++
+					if chats == 2 && r.Header.Get("Authorization") == "Bearer new-at" && tc.retry == 200 {
+						status, body = 200, sseOK
+					}
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			h := NewHandler(Config{Pool: p, Upstream: c, MaxRotate: 1})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
+			if chats != tc.chats || refreshes != 1 || (rec.Code == 200) != (tc.retry == 200) || strings.Contains(rec.Body.String(), "Authorization Required") {
+				t.Fatalf("chats=%d refreshes=%d status=%d body=%s", chats, refreshes, rec.Code, rec.Body)
+			}
+		})
 	}
 }

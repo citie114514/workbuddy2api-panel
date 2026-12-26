@@ -1238,6 +1238,22 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 客户端 IP 按请求传递（PassthroughIP 开启时注入；消除共享字段竞态）。
 		attemptStarted := time.Now()
 		rc, status, respBody, terr := h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta)
+		// 仅在上游尚未开流、边缘网关拒绝鉴权时恢复。刷新成功后原请求只重试一次。
+		gatewayFailure := ""
+		if upstream.IsGatewayUnauthorized(status, string(respBody)) && r.Context().Err() == nil {
+			switch h.recoverGateway401(acct.UID) {
+			case upstream.VerifyAlive:
+				rc, status, respBody, terr = h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta)
+				if upstream.IsGatewayUnauthorized(status, string(respBody)) {
+					h.cfg.Pool.CooldownSoftRate(acct.UID, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 after refresh")
+					gatewayFailure = "upstream rejected the refreshed access token; check the account in the gateway panel"
+				}
+			case upstream.VerifyDead:
+				gatewayFailure = "WorkBuddy rejected the token refresh; sign in again in the gateway panel"
+			default:
+				gatewayFailure = "could not verify WorkBuddy authorization; retry later"
+			}
+		}
 		// 分类信封一次成型：upstream 已在错误路径返回 *upstream.Error（Kind +
 		// Retry-After 头解析）。传输层错误（非 *Error）走抖动换号分支；防御分支
 		// （terr 为 nil 但 status>=400，如 ErrNone 兜底）回落本地 Classify，双保险。
@@ -1546,8 +1562,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 			// lastErr 携带完整 body（uerr.Msg 在 upstream 侧截断 200 字符，透传语义
 			// 要求原文全量）+ Kind/RetryAfter（末端映射与冷却时长共用）。
-			lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody), RetryAfter: uerr.RetryAfter}
-			h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+			if gatewayFailure != "" {
+				// 已处理过账号状态，不能再刷新一次或将 HTML 当成业务层 12153。
+				lastErr = &upstream.Error{Kind: upstream.ErrServer, Status: status, Msg: gatewayFailure}
+			} else {
+				lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody), RetryAfter: uerr.RetryAfter}
+				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+			}
 			fail(acct.UID)
 			// WAF IP 级 fail-fast（优先于 rotateBackoff 退避——IP 级拦截时退避无意义）：
 			// 该次 WAF 403 喂入 IP 级状态机，若激活（短窗多号命中，IP 被拦而非账号）
@@ -2314,6 +2335,23 @@ func (h *Handler) observeModelOK(realm, model string) {
 	}
 }
 
+func (h *Handler) recoverGateway401(uid string) upstream.VerifyVerdict {
+	acct := h.cfg.Pool.AuthByUID(uid)
+	verdict := h.cfg.Upstream.VerifySessionByRefresh(acct)
+	switch verdict {
+	case upstream.VerifyAlive:
+		if err := acct.SaveAtomic(); err != nil {
+			log.Printf("ERR: [server] gateway 401 refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
+		}
+		h.cfg.Pool.ClearSessionDead(uid)
+	case upstream.VerifyDead:
+		h.cfg.Pool.NoteSessionDeadWith(uid, "gateway 401 refresh rejected")
+	default:
+		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 inconclusive")
+	}
+	return verdict
+}
+
 func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, model string, uerr *upstream.Error) {
 	h.noteRiskSignal(uid, kind, body, model)
 	h.observeModelDenied(kind, model, uid, body)
@@ -2353,19 +2391,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
 		if uerr != nil && upstream.IsGatewayUnauthorized(uerr.Status, body) {
-			acct := h.cfg.Pool.AuthByUID(uid)
-			switch h.cfg.Upstream.VerifySessionByRefresh(acct) {
-			case upstream.VerifyAlive:
-				if err := acct.SaveAtomic(); err != nil {
-					log.Printf("ERR: [server] gateway 401 refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
-				}
-				h.cfg.Pool.ClearSessionDead(uid)
-				h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 recovered")
-			case upstream.VerifyDead:
-				h.cfg.Pool.NoteSessionDeadWith(uid, "gateway 401 refresh rejected")
-			default:
-				h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 inconclusive")
-			}
+			h.recoverGateway401(uid)
 			return
 		}
 		h.cfg.Pool.Disable(uid, "12153 session dead")
