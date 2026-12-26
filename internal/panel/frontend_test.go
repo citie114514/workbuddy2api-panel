@@ -393,10 +393,15 @@ const models = [
   { id: 'global:hy3', name: 'Hy3 Global', supports_tool_call: false, supports_images: false, supports_reasoning: false, supported_efforts: [], is_default: false, credits: '0.11', context_length: 1000000, max_output_tokens: 393000 },
   { id: 'cn:auto', name: 'Auto', supports_tool_call: true, supports_images: true, supports_reasoning: true, is_default: true, credits: null, context_length: 256000, max_output_tokens: 32000 },
 ];
+models[0].available = models[1].available = true;
+models[2].available = models[3].available = false;
 const ids = list => list.map(m => m.id);
 const filter = f => ids(ctx.mdSortList(models.filter(m => ctx.mdMatch(m, f)), f));
 process.stdout.write(JSON.stringify({
-  all: ids(models),
+  all: filter({ availability: '' }),
+  available: filter({ availability: 'available' }),
+  unavailable: filter({ availability: 'unavailable' }),
+  combined: filter({ availability: 'unavailable', realm: 'global', q: 'hy3' }),
   realm: filter({ realm: 'cn' }),
   tool: filter({ cap: 'tool' }),
   vision: filter({ cap: 'vision' }),
@@ -429,6 +434,9 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("model filter node test failed: %v\n%s", err, out)
 	}
 	const want = `{"all":["cn:glm-5.2","cn:hy3","global:hy3","cn:auto"],` +
+		`"available":["cn:glm-5.2","cn:hy3"],` +
+		`"unavailable":["global:hy3","cn:auto"],` +
+		`"combined":["global:hy3"],` +
 		`"realm":["cn:glm-5.2","cn:hy3","cn:auto"],` +
 		`"tool":["cn:glm-5.2","cn:hy3","cn:auto"],` +
 		`"vision":["cn:glm-5.2","cn:hy3","cn:auto"],` +
