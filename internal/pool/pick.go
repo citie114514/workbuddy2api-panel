@@ -335,6 +335,15 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		if e.coolKind == CoolHard && !e.until.IsZero() && now.Before(e.until) {
 			continue // 余额耗尽号（处于有效 hard 冷却期）不参与兜底：等签到恢复，调了必 402
 		}
+		if e.authRevokedActive(now) {
+			// 凭据作废号不参与兜底：它的 until 是「下一轮复验时刻」，不是「可能已恢复的时刻」。
+			// 放它进来会把复验周期从 2h 打回「每个请求一次」——实测事故：astrbot 每 5 分钟
+			// 打一次 cn 模型，兜底每次都把 revoked 号捞回来重试，每次都失败并把 until 再往后
+			// 推 2h，于是冷却永久续期、面板永远显示「限流冷却 1时59分」，用户以为自己被限流
+			// （投诉原话：「我一天没请求，结果还是说我限流」）。排除后该号只在 2h 到期那一次
+			// 自然回池复验，符合 CooldownAuthRevoked 注释里「自限、可自愈」的设计。
+			continue
+		}
 		if p.floorBlockedForRealmModel(e, model, realm, now) {
 			continue // 积分保底：触底号不接收费模型（兜底路径同判据）
 		}

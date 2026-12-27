@@ -85,10 +85,15 @@ type Status struct {
 	CreditsExpiryBuckets []ExpiryBucket `json:"credits_expiry_buckets,omitempty"`
 	Cooling              bool           `json:"cooling"`
 	CoolKind             string         `json:"cool_kind,omitempty"`
-	CoolRemaining        int64          `json:"cool_remaining_sec,omitempty"`
-	Until                time.Time      `json:"until,omitempty"`
-	Reason               string         `json:"reason,omitempty"`
-	SoftStreak           int            `json:"soft_streak,omitempty"` // 连续软冷却次数（指数退避指数，见 entry.softStreak）
+	// AuthRevoked 冷却原因是「上游已作废刷新凭据」（pool.AuthRevokedReason），而非限流。
+	// 面板必须把它显示成「需重新登录」：这两种冷却在 UI 上都表现为 CoolSoft，混在一起
+	// 会让运维以为是自己请求太多（实测事故：凭据作废的号被面板标成「限流冷却 1时59分」，
+	// 用户以为自己被限流）。只有真正取不到新凭据时才会出现，与请求量无关。
+	AuthRevoked   bool      `json:"auth_revoked,omitempty"`
+	CoolRemaining int64     `json:"cool_remaining_sec,omitempty"`
+	Until         time.Time `json:"until,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	SoftStreak    int       `json:"soft_streak,omitempty"` // 连续软冷却次数（指数退避指数，见 entry.softStreak）
 	// RateLimitedModels 当前仍在限额的模型列表（issue #36 限额台账）。
 	// 仅「带解析时间 6004」触发的模型级独立冷却（modelCooldowns 未到期条目）时非空，
 	// 每模型一行；运维据此看到"账号 A 的模型 X 还在限额中，预计 Z 时间恢复"。到期即消失（零回归）。
@@ -374,6 +379,18 @@ func (e *entry) modelCooled(now time.Time, reqModel string) bool {
 		return false
 	}
 	return !mc.Until.IsZero() && now.Before(mc.Until)
+}
+
+// authRevokedActive 报告账号是否处在「上游已作废刷新凭据」的冷却期内。
+//
+// 判据是三段与：软冷却 + 理由是 AuthRevokedReason + 冷却未到期。凭据作废在冷却期内
+// **不可能自愈**——只有用户重新登录写入新 refresh token 才会变好，所以它与「限流软冷却
+// 到期可能已恢复」是两种语义，兜底选号必须区别对待（见 pickEarliestExpiryLocked）。
+//
+// 不用单独字段判定，是因为 reason/until/cool_kind 三者都已随 state.json 持久化
+// （重启后判据不变），而多一个字段就多一份要同步的生命周期。
+func (e *entry) authRevokedActive(now time.Time) bool {
+	return e.coolKind == CoolSoft && e.reason == AuthRevokedReason && now.Before(e.until)
 }
 
 // healthyForModel 报告账号对指定 model 是否可选（含 6004 模型级独立冷却判定）：

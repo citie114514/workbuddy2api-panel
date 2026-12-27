@@ -1894,6 +1894,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusServiceUnavailable
 	code := "no_healthy_account"
 	msg := "all accounts are temporarily unavailable, please retry later"
+	// 域内账号凭据被上游作废时，文案要指向「重新登录」，而不是泛泛的 no_healthy_account：
+	// 后者让人以为池子挂了，实际只差人工登录一次（pool.RealmAllAuthRevoked）。
+	if realm != "" && h.cfg.Pool != nil && h.cfg.Pool.RealmAllAuthRevoked(realm) {
+		code = "auth_revoked"
+		msg = "all accounts in this realm were signed out upstream (refresh token revoked) — sign in again in the gateway panel"
+	}
 	// 上游超时：轮转已在传输层分支止损（见 isUpstreamTimeout），这里给一条**能区分**
 	// 的文案，别混进"没有可用账号"——两者的排查方向完全不同。
 	if errors.Is(lastErr, errUpstreamTimeout) {

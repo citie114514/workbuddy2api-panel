@@ -1385,6 +1385,97 @@ func TestFallbackAllHardReturnsNil(t *testing.T) {
 	}
 }
 
+// TestFallbackSkipsAuthRevoked 覆盖「凭据作废号不得被兜底捞回」：
+//
+// revoked 号的 until 是「下一轮复验时刻」，不是「可能已恢复的时刻」。放它进兜底会让
+// 复验周期从 2h 塌缩成「每个请求一次」——实测事故：astrbot 每 5 分钟打一次 cn 模型，
+// 兜底每次都捞回 revoked 号重试，每次失败都把 until 再推 2h，冷却永久续期，面板永远
+// 显示「限流冷却 1时59分」，用户以为自己被限流（原话「我一天没请求，结果还是说我限流」）。
+func TestFallbackSkipsAuthRevoked(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "revoked"})
+	p.Add(&auth.Auth{UID: "soft"})
+	// revoked 到期更早（10m < 1h）：若只看 expiry，旧逻辑必然选中它。
+	p.CooldownAuthRevoked("revoked", 10*time.Minute)
+	p.Cooldown("soft", CoolSoft, time.Hour, "429 rate limit")
+
+	got := p.Pick()
+	if got == nil {
+		t.Fatal("fallback should still pick the plain soft-cooled account, got nil")
+	}
+	if got.UID != "soft" {
+		t.Fatalf("fallback must skip auth-revoked account, got %q", got.UID)
+	}
+}
+
+// TestFallbackAllRevokedReturnsNil：域内只剩 revoked 号时返回 nil（快速失败），
+// 让冷却按时到期自然复验一次，而不是被每个请求反复续期。
+func TestFallbackAllRevokedReturnsNil(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "r1"})
+	p.Add(&auth.Auth{UID: "r2"})
+	p.CooldownAuthRevoked("r1", time.Hour)
+	p.CooldownAuthRevoked("r2", 2*time.Hour)
+	if got := p.Pick(); got != nil {
+		t.Fatalf("all auth-revoked should return nil, got %+v", got)
+	}
+}
+
+// TestStatusAuthRevokedFlag：面板靠这个标记把「需重新登录」与「限流冷却」分开显示。
+func TestStatusAuthRevokedFlag(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.CooldownAuthRevoked("u1", time.Hour)
+	st, ok := p.Status("u1")
+	if !ok {
+		t.Fatal("status missing")
+	}
+	if !st.AuthRevoked {
+		t.Fatalf("revoked cooldown must set AuthRevoked, got %+v", st)
+	}
+	if st.CoolKind != CoolSoft.String() {
+		t.Fatalf("revoked cooldown stays CoolSoft by design, got %q", st.CoolKind)
+	}
+
+	// 普通限流软冷却不得被误标。
+	p2 := New("")
+	p2.Add(&auth.Auth{UID: "u2"})
+	p2.Cooldown("u2", CoolSoft, time.Hour, "429 rate limit")
+	if st2, _ := p2.Status("u2"); st2.AuthRevoked {
+		t.Fatalf("plain 429 cooldown must not be flagged auth_revoked: %+v", st2)
+	}
+}
+
+// TestRealmAllAuthRevoked：域内账号全被作废时才为 true——handler 据此把 503 文案
+// 从 no_healthy_account 换成「请重新登录」。
+func TestRealmAllAuthRevoked(t *testing.T) {
+	// realm 是 auth 的未导出字段：测试按既有惯例用 Domain 表达域（见 modelblocked_test.go）。
+	cn := &auth.Auth{UID: "cn1", Domain: "www.codebuddy.cn"} // Realm()=="cn"
+	gl := &auth.Auth{UID: "gl1", Domain: "www.workbuddy.ai"} // Realm()=="global"
+	p := New("")
+	p.Add(cn)
+	p.Add(gl)
+
+	// 只有 CN 被作废：global 仍健康 → 两个域都不是「全作废」。
+	p.CooldownAuthRevoked("cn1", time.Hour)
+	if !p.RealmAllAuthRevoked("cn") {
+		t.Fatal("cn realm has one account and it is revoked → want true")
+	}
+	if p.RealmAllAuthRevoked("global") {
+		t.Fatal("global account is healthy → want false")
+	}
+	if p.RealmAllAuthRevoked("") {
+		t.Fatal("empty realm must not match every account")
+	}
+
+	// 混入一个普通限流软冷却号：该域仍有非作废候选 → false。
+	p.Add(&auth.Auth{UID: "cn2", Domain: "www.codebuddy.cn"})
+	p.Cooldown("cn2", CoolSoft, time.Hour, "429 rate limit")
+	if p.RealmAllAuthRevoked("cn") {
+		t.Fatal("cn now has a plain rate-limited account → want false")
+	}
+}
+
 func TestFallbackSoftAndBreakerParticipate(t *testing.T) {
 	// D3：soft 与 breaker 冷却号允许参与兜底，取最早到期者。
 	p := New("")

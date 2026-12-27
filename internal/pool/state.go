@@ -679,8 +679,43 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		if st.CoolKind == "" {
 			st.CoolKind = e.coolKind.String()
 		}
+		// 冷却原因是「凭据作废」时单独标记：它与限流共用 CoolSoft，面板不区分就会把
+		// 「该重新登录」显示成「限流冷却」（实测事故，见 authRevokedActive 注释）。
+		st.AuthRevoked = e.authRevokedActive(now)
 	}
 	return st
+}
+
+// RealmAllAuthRevoked 报告该域是否「有可选账号、且它们全部处在凭据作废冷却中」。
+//
+// 用途只有一个：选号返回 nil 时把 503 的文案从泛泛的 no_healthy_account 换成
+// 「凭据被上游作废、请重新登录」。两者排查方向完全不同——前者让人以为池子挂了，
+// 实际是账号等不到人工登录（实测：cn 域唯一账号 revoked 后，客户端只看到
+// all accounts are temporarily unavailable，根本看不出该去面板重新登录）。
+//
+// disabled / paused 账号不参与判定：它们本来就不在候选里，与「凭据作废」无关。
+func (p *Pool) RealmAllAuthRevoked(realm string) bool {
+	if realm == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	any, all := false, true
+	for _, e := range p.byUID {
+		if e.a.Realm() != realm {
+			continue
+		}
+		if e.disabled || e.paused {
+			continue
+		}
+		any = true
+		if !e.authRevokedActive(now) {
+			all = false
+			break
+		}
+	}
+	return any && all
 }
 
 // modelCostsStatusLocked 收集账号的有效成本台账行（P1-anti-monopoly 可观测性）。
