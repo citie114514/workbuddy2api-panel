@@ -48,7 +48,15 @@ func (e *entry) clearCoolingLocked() {
 // 只认这一类：11140「account restricted」是上游对账号的显式限制（需申诉），手动禁用是
 // 运维意图，两者都不该被自动探测恢复——前者反复撞只会加深风控印象，后者会推翻人的决定。
 func isSessionDeadReason(reason string) bool {
-	return strings.Contains(strings.ToLower(reason), "session dead")
+	r := strings.ToLower(reason)
+	if strings.Contains(r, "session dead") {
+		return true
+	}
+	// 网关 401 复验判死（NoteSessionDeadWith("gateway 401 refresh rejected")）同属
+	// 凭据/会话问题：既可能是真的作废（重登可救），也可能是历史误判（v1.19.1 前
+	// 一次 12153 即判死，13 个禁用号实测 refresh 全部成功）。这一类必须可复核，
+	// 否则 disabled 的终态语义会把误判永久固化，账号再也没有回来的一天。
+	return strings.Contains(r, "refresh rejected")
 }
 
 // SessionDeadCandidates 返回「因会话失效被禁用、且距上次尝试超过 minAge」的账号 UID。

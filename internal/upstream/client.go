@@ -1298,6 +1298,12 @@ func (c *Client) RefreshToken(a *auth.Auth) error {
 	c.refreshInFlight[key] = f
 	c.refreshMu.Unlock()
 
+	// 消费 RT 之前先看磁盘：server + signin 双进程（或同时跑两个实例）时，另一个进程
+	// 可能已经 rotate 过 RT。拿旧 RT 去刷会命中上游的 reuse 检测，上游直接撤销**整个
+	// 会话族**（12153 invalid_grant: refresh token revoked）——网页端照常能用，面板手里
+	// 的凭据却整族报废。这一步把「事后补救」提前成「事前避免」。
+	adoptNewerTokensFromDisk(a)
+
 	err := c.refreshTokenOnce(a)
 	if err != nil && isSessionDead(err) && adoptNewerTokensFromDisk(a) {
 		// 跨进程竞态：磁盘 RT 已被别的进程 rotate 过，用新 RT 再试一次。
@@ -1360,6 +1366,11 @@ func adoptNewerTokensFromDisk(a *auth.Auth) bool {
 	a.Lock()
 	defer a.Unlock()
 	if disk.RefreshToken == a.RefreshToken {
+		return false
+	}
+	// 单调性：磁盘不一定更新（落盘失败、并发写了一半、人手改坏）。只有磁盘里的 AT
+	// 不比内存旧时才采纳——把刚换到的新凭据退回旧凭据，正好会再触发一次 reuse 检测。
+	if a.ExpiresAt > 0 && disk.ExpiresAt > 0 && disk.ExpiresAt < a.ExpiresAt {
 		return false
 	}
 	a.AccessToken = disk.AccessToken

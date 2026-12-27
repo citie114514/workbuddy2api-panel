@@ -579,6 +579,46 @@ func (p *Pool) CooldownSoftRate(uid string, base time.Duration, resetAt time.Tim
 	}
 }
 
+// AuthRevokedReason 是「上游已作废刷新凭据」的统一理由文案。
+//
+// 面板按原文展示，所以这里写成人话而不是错误码：用户看到「需要重新登录」才知道该做
+// 什么——这正是它与 "gateway 401 refresh rejected"（看起来像网关抽风）的区别。
+const AuthRevokedReason = "refresh token revoked by upstream — sign in again in the panel"
+
+// defaultAuthRevokedCooldown 是凭据作废后的复验周期。
+//
+// 作废之后没有任何请求能成功，每分钟重试纯属浪费；但也不能永不复验——用户重新登录
+// 写回新凭据后，账号应当在一轮之内自动回池，不需要人工 revive。
+const defaultAuthRevokedCooldown = 2 * time.Hour
+
+// CooldownAuthRevoked 记录一次「凭据被上游作废」，把账号移出轮转但**不判死**。
+//
+// 为什么不是 Disable：disabled 是终态——选号跳过、keepalive 也跳过，账号永远没有机会
+// 在用户重新登录后回来（实测：被写成 disabled 的 revoked 号，人工 revive 后三个请求内
+// 又被判死，反复如此）。软冷却到期自动回池，下一轮再走一次 refresh 复验：仍 revoked
+// 就再冷却一轮，已换上新凭据就直接成功——自限、可自愈。
+//
+// 不推进 softStreak：这不是限流，退避不该越滚越长；同时清掉连续 12153 计数，避免
+// 「作废」与「临时失败」两套语义在同一计数器上互相污染。
+func (p *Pool) CooldownAuthRevoked(uid string, dur time.Duration) bool {
+	if dur <= 0 {
+		dur = defaultAuthRevokedCooldown
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	e.coolKind = CoolSoft
+	e.until = time.Now().Add(dur)
+	e.reason = AuthRevokedReason
+	e.softStreak = 0
+	e.sessionDeadFails = 0
+	p.dirty.Store(true)
+	return true
+}
+
 // cappedSoftUntilLocked 把上游重置墙钟截断到 softRateMax（now+softRateMax 与 resetAt
 // 取较早者）。resetAt 已过期（时钟偏移/文案过期）时时长钳到时间零点附近，立即恢复。
 // 调用方必须已持有 p.mu。

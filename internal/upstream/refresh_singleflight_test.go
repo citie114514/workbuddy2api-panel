@@ -99,10 +99,12 @@ func TestRefreshTokenSingleFlightIsPerAccount(t *testing.T) {
 	}
 }
 
-// TestRefreshAdoptsNewerDiskTokenAfterSessionDead 验证跨进程兜底：内存 RT 已被上游
-// 判 12153，但磁盘上的 auth 文件已被另一进程（如 signin 工具）rotate 过时，采纳
-// 磁盘 token 重试一次即可自救，而不是直接把账号判死。
-func TestRefreshAdoptsNewerDiskTokenAfterSessionDead(t *testing.T) {
+// TestRefreshAdoptsNewerDiskTokenBeforeConsumingRT 验证「事前采纳」：磁盘上的 RT 已被
+// 另一进程（如 signin 工具、第二个实例）rotate 过时，必须先把磁盘 token 采纳进内存再
+// 发请求。仍然拿内存里的旧 RT 去刷会命中上游的 reuse 检测，上游会撤销**整个会话族**
+// （12153 invalid_grant: refresh token revoked）——那是不可恢复的，而这里只要顺序对
+// 就完全无事发生。所以断言只有一次请求，且用的就是磁盘 token。
+func TestRefreshAdoptsNewerDiskTokenBeforeConsumingRT(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "uid-a.json")
 	disk := `{"auth":{"accessToken":"at-disk","refreshToken":"rt-disk","expiresAt":1999999999,"domain":"copilot.tencent.com","realm":"cn"},"account":{"uid":"uid-a"}}`
@@ -118,6 +120,54 @@ func TestRefreshAdoptsNewerDiskTokenAfterSessionDead(t *testing.T) {
 		seen = append(seen, rt)
 		mu.Unlock()
 		if rt != "rt-disk" {
+			return &http.Response{
+				StatusCode: 401,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"code":12153,"msg":"refresh token is invalid"}`)),
+			}, nil
+		}
+		return jsonResp(200, `{"code":0,"data":{"accessToken":"at2","refreshToken":"rt2","expiresIn":3600}}`), nil
+	})
+	a := &auth.Auth{UID: "uid-a", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 1, FilePath: fp}
+
+	if err := c.RefreshToken(a); err != nil {
+		t.Fatalf("refresh should adopt the disk token first: %v", err)
+	}
+	if a.RefreshToken != "rt2" || a.AccessToken != "at2" {
+		t.Errorf("tokens not updated: at=%q rt=%q", a.AccessToken, a.RefreshToken)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0] != "rt-disk" {
+		t.Errorf("refresh attempts = %v, want [rt-disk] (never consume the stale RT)", seen)
+	}
+}
+
+// TestRefreshAdoptsNewerDiskTokenAfterSessionDead 验证事后兜底仍然有效：另一进程的
+// rotate 恰好发生在请求发出之后（先失败、磁盘才更新），采纳磁盘 token 重试一次即可
+// 自救，而不是直接把账号判死。
+func TestRefreshAdoptsNewerDiskTokenAfterSessionDead(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "uid-a.json")
+	// 起始磁盘与内存一致（rt0）：这样「事前采纳」是空操作，能单独验证事后兜底。
+	before := `{"auth":{"accessToken":"at0","refreshToken":"rt0","expiresAt":1,"domain":"copilot.tencent.com","realm":"cn"},"account":{"uid":"uid-a"}}`
+	disk := `{"auth":{"accessToken":"at-disk","refreshToken":"rt-disk","expiresAt":1999999999,"domain":"copilot.tencent.com","realm":"cn"},"account":{"uid":"uid-a"}}`
+	if err := os.WriteFile(fp, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var seen []string
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		rt := r.Header.Get("X-Refresh-Token")
+		mu.Lock()
+		seen = append(seen, rt)
+		mu.Unlock()
+		if rt != "rt-disk" {
+			// 竞态就发生在这一次请求期间：另一进程在失败返回前后把磁盘 rotate 了。
+			if err := os.WriteFile(fp, []byte(disk), 0o600); err != nil {
+				t.Errorf("rewrite disk auth: %v", err)
+			}
 			return &http.Response{
 				StatusCode: 401,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},

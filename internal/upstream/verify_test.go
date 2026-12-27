@@ -28,6 +28,10 @@ func TestVerifySessionByRefresh(t *testing.T) {
 		{"刷新成功", verifyClient(200, `{"code":0,"data":{"accessToken":"new-at","refreshToken":"new-rt","expiresIn":7200}}`), verifyAuth(), VerifyAlive},
 		{"应用明确拒绝", verifyClient(400, `{"code":12153,"msg":"refresh token invalid"}`), verifyAuth(), VerifyDead},
 		{"应用其他四xx拒绝", verifyClient(403, `{"code":9999,"msg":"forbidden"}`), verifyAuth(), VerifyDead},
+		// 上游确实作废了整个 OAuth 会话族（网页端照常可用，面板这套凭据已无救），
+		// 必须单独定性：既不是「可判死」（重登能救），也不是「网关抖动」（会自愈）。
+		{"凭据被上游撤销", verifyClient(401, `{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"}`), verifyAuth(), VerifyRevoked},
+		{"凭据未激活", verifyClient(400, `{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: Token is not active"}`), verifyAuth(), VerifyRevoked},
 		{"上游五xx", verifyClient(503, "service unavailable"), verifyAuth(), VerifyInconclusive},
 		{"限流", verifyClient(429, `{"msg":"rate limit"}`), verifyAuth(), VerifyInconclusive},
 		{"网关401", verifyClient(401, "<html>401 Authorization Required</html>"), verifyAuth(), VerifyInconclusive},

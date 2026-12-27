@@ -1228,7 +1228,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					lastErr = err
 					var ue *upstream.Error
 					if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-						h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+						if upstream.IsSessionRevoked(ue.Status, ue.Msg) {
+							// 凭据被上游作废：不可恢复，但也绝不能写成永久 disabled——
+							// disabled 是终态，选号跳过、keepalive 也跳过，账号从此没有
+							// 自愈路径（实测：revive 后几个请求内又被判死，来回反复）。
+							h.cfg.Pool.CooldownAuthRevoked(acct.UID, 0)
+						} else {
+							// 其余 12153 走连续计数：一次失败不杀号，抖动/竞态很常见。
+							h.cfg.Pool.NoteSessionDead(acct.UID)
+						}
 					} else {
 						h.cfg.Pool.NoteError(acct.UID)
 					}
@@ -1259,6 +1267,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				}
 			case upstream.VerifyDead:
 				gatewayFailure = "WorkBuddy rejected the token refresh; sign in again in the gateway panel"
+			case upstream.VerifyRevoked:
+				gatewayFailure = "WorkBuddy revoked this session (the refresh token is no longer valid); sign in again in the gateway panel"
 			default:
 				gatewayFailure = "could not verify WorkBuddy authorization; retry later"
 			}
@@ -2336,6 +2346,14 @@ func (h *Handler) recoverGateway401(uid string) upstream.VerifyVerdict {
 		h.cfg.Pool.ClearSessionDead(uid)
 	case upstream.VerifyDead:
 		h.cfg.Pool.NoteSessionDeadWith(uid, "gateway 401 refresh rejected")
+	case upstream.VerifyRevoked:
+		// 上游作废了整个 OAuth 会话族（invalid_grant: refresh token revoked）。
+		// 网页端照常能用，是因为网页走的是另一套 cookie 会话，与面板手里这套凭据
+		// 无关；面板这套已经无救，只有重新登录一条路。所以不判死——改为固定冷却，
+		// 到期自动回池复验，用户重新登录后一轮之内自己回来。
+		h.cfg.Pool.CooldownAuthRevoked(uid, 0)
+		log.Printf("WARN: [server] gateway 401 acct=%s: upstream revoked the refresh token — account parked until re-login",
+			logfmt.Label(acct.UID, acct.Nickname))
 	default:
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 inconclusive")
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
@@ -70,6 +71,32 @@ func TestGateway401AliveSaveFailureDoesNotDisable(t *testing.T) {
 	applyGateway401(h, "u1")
 	if st, _ := p.Status("u1"); st.Disabled {
 		t.Fatalf("successful refresh with save failure must not disable: %+v", st)
+	}
+}
+
+// 上游撤销会话族（invalid_grant: refresh token revoked）时：账号必须停在「冷却+原因」，
+// 绝不能写成 disabled。disabled 是终态，选号跳过、keepalive 也跳过，账号从此没有自愈
+// 路径——这正是误报后「一直已禁用」的成因。
+func TestGateway401RevokedParksWithoutDisabling(t *testing.T) {
+	const revoked = `{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"}`
+	a := &auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999}
+	p := testPoolWith(a)
+	h := NewHandler(Config{Pool: p, Upstream: gatewayVerifyClient(http.StatusUnauthorized, revoked)})
+
+	for i := 0; i < pool.SessionDeadThreshold()*2; i++ {
+		if got := h.recoverGateway401("u1"); got != upstream.VerifyRevoked {
+			t.Fatalf("call %d: verdict = %v, want VerifyRevoked", i, got)
+		}
+		st, ok := p.Status("u1")
+		if !ok {
+			t.Fatal("account vanished")
+		}
+		if st.Disabled {
+			t.Fatalf("call %d: revoked account must not be disabled: %+v", i, st)
+		}
+		if !st.Cooling || st.Reason != pool.AuthRevokedReason {
+			t.Fatalf("call %d: revoked account must be parked with a clear reason: %+v", i, st)
+		}
 	}
 }
 
