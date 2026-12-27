@@ -66,6 +66,12 @@ v1.18.0 新增的 `models.availability.*`（总开关 / 主动探活 / TTL / 升
 - 新增/更新：`TestModelProbeRespectsSwitches`、`TestConfigFormMatchesCFGMap`（表单 ↔
   CFG_MAP 一一对应）在本版本重新校验通过。
 
+## 文档更正（未改版本号）
+
+- README v1.18.0 行原写「不可用时在 `/v1/models` 条目追加 available / unavailable_reason / unavailable_until 字段」；
+  v1.19.0 起该行为已改为按订阅权限、账号状态与积分保底**过滤** `/v1/models` 列表（受限原因改在面板显示），
+  旧行已改成带时间限定的表述，避免与当前行为矛盾。
+
 ## v1.18.0（2026-12-19）
 
 ### 新增：模型/套餐可用性自动探测（`internal/modelavail`）
