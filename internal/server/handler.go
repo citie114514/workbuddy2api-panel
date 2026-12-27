@@ -99,9 +99,9 @@ type Config struct {
 
 	// ModelAvailability 模型/套餐可用性台账（可选；nil = 不记录可用性）。
 	// 由 main 装配，用来回答「某 (域, 模型) 当前能不能用」：从真实请求的模型级
-	// 拒绝（11102 / 11158）被动学习，在 /v1/models 上**追加** available 字段、
-	// 在 chat 入口对已判定不可用的 (域, 模型) 直接跳过上游（不再逐号白打）。
-	// 不改变既有字段与结构，只增不改。
+	// 拒绝（11102 / 11158）被动学习，/v1/models 经 Listable 只列当前可服务的条目
+	// （面板另算 available/unavailable_reason 展示受限原因），在 chat 入口对已判定
+	// 不可用的 (域, 模型) 直接跳过上游（不再逐号白打）。
 	ModelAvailability *modelavail.Registry
 }
 
