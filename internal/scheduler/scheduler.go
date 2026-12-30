@@ -845,8 +845,19 @@ func (s *Scheduler) runBalanceRefresh(ctx context.Context, interval time.Duratio
 	includeDisabled := s.includeDisabledInTasks()
 	spread := balanceStaggerSpread(interval)
 	pausedSkipped := 0
+	revokedSkipped := 0
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
+			continue
+		}
+		// 凭据被上游作废的号（auth_revoked）已被 healthy() 排除出普通选号，
+		// 后台余额轮询若仍每 ~5min 打 UserResource 只会持续 401 + 把连败计数
+		// 刷到上限（日志「balance … 连败 N 次，本轮退避跳过」），并在面板上
+		// 反复显示「需重新登录」却永远好不了。它们的复验唯一交给
+		// runSessionRecheck 的 refresh 专用探针（见该函数注释），余额轮询跳过。
+		// 签到 / 手动刷新仍可单独触发（手动口径不受此限）。
+		if st.AuthRevoked {
+			revokedSkipped++
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
@@ -883,6 +894,9 @@ func (s *Scheduler) runBalanceRefresh(ctx context.Context, interval time.Duratio
 	s.lastBalanceRefresh.Store(time.Now().UnixNano())
 	if pausedSkipped > 0 {
 		log.Printf("balance: 跳过 %d 个暂停选号的账号（余额由签到时刷新）", pausedSkipped)
+	}
+	if revokedSkipped > 0 {
+		log.Printf("balance: 跳过 %d 个凭据作废的账号（交由 session recheck 的 refresh 探针复验）", revokedSkipped)
 	}
 }
 
