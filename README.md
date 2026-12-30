@@ -230,6 +230,7 @@ WorkBuddy2API 是一个自托管的**多协议反向代理网关**，将腾讯 C
 
 | 版本 | 变更 |
 |---|---|
+| v1.19.2（2026-12-30） | **凭据作废号不再「到期自动回池」被反复捞回**：`authRevokedActive` 不再看 `until`（作废态只能靠重新登录恢复，等待不会自愈），`healthy()` 从选号中永久排除；兜底选号同样跳过。`scheduler.runSessionRecheck` 新增低频专用复验（`RevokedCandidates`/`TouchRevoked`，到点真发一次 refresh 求证，成功即 `Revive`），失败推后一个窗口。面板 `auth_revoked` 固定显示「需重新登录」，不再显示误导的倒计时 |
 | v1.19.1（2026-12-27） | **上游作废刷新凭据时不再永久禁用账号**：`12153` + `invalid_grant`（revoked / not active）改为「冷却 2 小时 + 明确原因」，不再写成 `disabled` 终态（此前一次就判死，选号与 keepalive 都跳过，只能人工恢复）。刷新前先采纳磁盘上更新的凭据，避免旧 RT 触发 reuse 检测被撤销整个会话族；`SessionDeadCandidates` 的 6 小时复核重新接入保活任务 |
 | v1.19.0（2026-12-26） | 模型面板支持按可用状态筛选。`/v1/models` 按订阅权限、账号状态和积分保底过滤对话模型。修复上游 401 刷新成功后未重试原请求的问题。 |
 | v1.18.1（2026-12-21） | **面板配置页补齐新控件**：配置页新增「模型可用性与回退」分组，可在线改 `models.availability.*`（总开关 / 主动探活开关 / `missing_ttl` / `denied_ttl` / `denied_accounts`）与 `pool.model_fallback_enabled` / `pool.model_fallback`（JSON 对象，保存前校验）；此前这些键只在后端配置结构里生效、面板不显示，所以页面上看起来「跟以前没区别」。**按客户端可选集合隐藏实验模型**：移植 jin66god 的 `applyModelVisibility`——`/v3/config` 的 `data.models` 是全量目录，客户端下拉框只展示 `data.agents` 并集 ∪ 试用横幅模型；现在集合外条目只标 `Hidden`（能力保留、直连仍可用），CN/global 出列表时跳过，`/v1/models` 与面板「模型与档位」不再列出 `hy4dev*`、`hy4*ctrl` 等 16 个 CN 内部 hy4 变体 |
