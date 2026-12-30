@@ -339,6 +339,9 @@ func (e *entry) healthy(now time.Time) bool {
 	if e.disabled || e.paused {
 		return false
 	}
+	if e.authRevokedActive(now) {
+		return false // 凭据作废：等重新登录，不走 until 自动回池（见 authRevokedActive）
+	}
 	if !e.until.IsZero() && now.Before(e.until) {
 		return false
 	}
@@ -381,16 +384,22 @@ func (e *entry) modelCooled(now time.Time, reqModel string) bool {
 	return !mc.Until.IsZero() && now.Before(mc.Until)
 }
 
-// authRevokedActive 报告账号是否处在「上游已作废刷新凭据」的冷却期内。
+// authRevokedActive 报告账号是否处在「上游已作废刷新凭据」的状态。
 //
-// 判据是三段与：软冷却 + 理由是 AuthRevokedReason + 冷却未到期。凭据作废在冷却期内
-// **不可能自愈**——只有用户重新登录写入新 refresh token 才会变好，所以它与「限流软冷却
-// 到期可能已恢复」是两种语义，兜底选号必须区别对待（见 pickEarliestExpiryLocked）。
+// 判据是两段与：软冷却 + 理由是 AuthRevokedReason。**故意不看 until**——until 对
+// revoked 号是「下一次复验时刻」，不是「可能已恢复的时刻」：凭据作废不可能靠等待
+// 自愈（只有重新登录写入新 refresh token 才会变好）。此前把 until 也纳入判据，导致
+// 2h 到期后 healthy() 把号放回普通选号 → 一次真实 chat 401 → 用已废 RT 再刷一次 →
+// CooldownAuthRevoked 再 park 2h → 永续循环（实测：账号每次重登后 ~1 天又变成
+// 「需重新登录 1时59分」，用户以为是限流；其实账号早已废掉、从未真正恢复）。
 //
-// 不用单独字段判定，是因为 reason/until/cool_kind 三者都已随 state.json 持久化
-// （重启后判据不变），而多一个字段就多一份要同步的生命周期。
+// 现在 revoked 号一律由选号排除（healthy 守卫），复验交给 scheduler.runSessionRecheck
+// 的低频专用探针（VerifySessionByRefresh）；用户重新登录（Revive）立刻清除。
+//
+// 不用单独字段判定，是因为 reason/cool_kind 都已随 state.json 持久化（重启后判据
+// 不变），而多一个字段就多一份要同步的生命周期。
 func (e *entry) authRevokedActive(now time.Time) bool {
-	return e.coolKind == CoolSoft && e.reason == AuthRevokedReason && now.Before(e.until)
+	return e.coolKind == CoolSoft && e.reason == AuthRevokedReason
 }
 
 // healthyForModel 报告账号对指定 model 是否可选（含 6004 模型级独立冷却判定）：

@@ -94,6 +94,40 @@ func (p *Pool) TouchDisabledAt(uid string) {
 	}
 }
 
+// RevokedCandidates 返回「凭据被上游作废、且已到下一次复验时刻」的账号 UID。
+//
+// revoked 号已由 healthy() 永久排除出普通选号（不再靠 until 到期自动回池），复验
+// 只由 scheduler.runSessionRecheck 的专用探针驱动：到点（now ≥ until）才返回一次，
+// 探针失败后用 TouchRevoked 把 until 推后，避免每轮都撞上游。
+func (p *Pool) RevokedCandidates(now time.Time) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for uid, e := range p.byUID {
+		if !e.authRevokedActive(now) {
+			continue
+		}
+		if e.until.IsZero() || !now.Before(e.until) {
+			out = append(out, uid)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TouchRevoked 把 revoked 号的下一次复验时刻推后 d（探针失败后调用）。
+func (p *Pool) TouchRevoked(uid string, d time.Duration) {
+	if d <= 0 {
+		d = defaultAuthRevokedCooldown
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e, ok := p.byUID[uid]; ok && e.authRevokedActive(time.Now()) {
+		e.until = time.Now().Add(d)
+		p.dirty.Store(true)
+	}
+}
+
 // disableLocked 禁用迁移：置 disabled 并清冷却域（禁用是比冷却更强的不可用终态）。
 //
 // 旧 Disable 只置 disabled+reason，不碰 until/modelCooldowns/softStreak，会出现

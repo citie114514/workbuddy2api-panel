@@ -787,7 +787,8 @@ func (s *Scheduler) runSessionRecheck(ctx context.Context) {
 		return
 	}
 	uids := s.cfg.Pool.SessionDeadCandidates(time.Now(), sessionRecheckGap)
-	if len(uids) == 0 {
+	revUIDs := s.cfg.Pool.RevokedCandidates(time.Now())
+	if len(uids) == 0 && len(revUIDs) == 0 {
 		return
 	}
 	revived := 0
@@ -807,8 +808,31 @@ func (s *Scheduler) runSessionRecheck(ctx context.Context) {
 		// 仍然不可用（含网络失败）：推后一个窗口再试，避免每轮刷新都撞一次。
 		s.cfg.Pool.TouchDisabledAt(uid)
 	}
-	log.Printf("session recheck: 复核 %d 个会话失效账号，恢复 %d 个（下次尝试间隔 %s）",
-		len(uids), revived, sessionRecheckGap)
+	// revoked（凭据被上游作废）号已被 healthy() 排除出普通选号，这里的专用探针是
+	// 它们唯一的复验路径：到点用 refresh 求证一次，成功（用户已重新登录写回新凭据）
+	// 即 Revive 恢复选号；仍 revoked / 网络不确定就把下次复验推后一个窗口。
+	// 为什么不用 UserResource：它只带 AT，revoked 号的 AT 可能仍未过期（能过），
+	// 判断不了 refresh token 是否已被作废——必须真发一次 refresh。
+	for _, uid := range revUIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		a := s.cfg.Pool.AuthByUID(uid)
+		if a == nil {
+			continue
+		}
+		if s.cfg.Upstream.VerifySessionByRefresh(a) == upstream.VerifyAlive {
+			if err := a.SaveAtomic(); err != nil {
+				log.Printf("session recheck: save auth %s: %v", logfmt.Label(a.UID, a.Nickname), err)
+			}
+			s.cfg.Pool.Revive(uid)
+			revived++
+			continue
+		}
+		s.cfg.Pool.TouchRevoked(uid, sessionRecheckGap)
+	}
+	log.Printf("session recheck: 复核 %d 个会话失效账号 + %d 个凭据作废账号，恢复 %d 个（下次尝试间隔 %s）",
+		len(uids), len(revUIDs), revived, sessionRecheckGap)
 }
 
 func (s *Scheduler) runBalanceRefresh(ctx context.Context, interval time.Duration, background bool) {

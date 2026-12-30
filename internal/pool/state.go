@@ -629,7 +629,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		// 拷贝一份：List 返回后 JSON 序列化在锁外进行，不能与 NoteModelCost 的
 		// 原地扣减共享底层数组（数据竞争）。
 		CreditsExpiryBuckets: append([]ExpiryBucket(nil), e.expiryBuckets...),
-		Cooling:              now.Before(e.until) || now.Before(e.breakerUntil),
+		Cooling:              now.Before(e.until) || now.Before(e.breakerUntil) || e.authRevokedActive(now),
 		Disabled:             e.disabled,
 		Paused:               e.paused,
 		SuccessCount:         e.successCount,
@@ -681,6 +681,8 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		}
 		// 冷却原因是「凭据作废」时单独标记：它与限流共用 CoolSoft，面板不区分就会把
 		// 「该重新登录」显示成「限流冷却」（实测事故，见 authRevokedActive 注释）。
+		// revoked 是「等重新登录」的持久态（until 只是下一次复验时刻），Cooling 已
+		// 含 revoked 判定（见上方 Cooling 赋值），until 过期后仍显示「需重新登录」。
 		st.AuthRevoked = e.authRevokedActive(now)
 	}
 	return st

@@ -595,8 +595,12 @@ const defaultAuthRevokedCooldown = 2 * time.Hour
 //
 // 为什么不是 Disable：disabled 是终态——选号跳过、keepalive 也跳过，账号永远没有机会
 // 在用户重新登录后回来（实测：被写成 disabled 的 revoked 号，人工 revive 后三个请求内
-// 又被判死，反复如此）。软冷却到期自动回池，下一轮再走一次 refresh 复验：仍 revoked
-// 就再冷却一轮，已换上新凭据就直接成功——自限、可自愈。
+// 又被判死，反复如此）。
+//
+// 现在 revoked 号由 healthy() 永久排除出普通选号，until 只是「下一次复验时刻」：
+// 到点由 scheduler 的专用探针（VerifySessionByRefresh）真发一次 refresh 求证，
+// 仍 revoked 就推后一个窗口，用户重新登录写回新凭据后一轮之内自动 Revive 回池。
+// （旧实现是 until 到期自动回池复验，会被每个请求反复捞回续期，已废止。）
 //
 // 不推进 softStreak：这不是限流，退避不该越滚越长；同时清掉连续 12153 计数，避免
 // 「作废」与「临时失败」两套语义在同一计数器上互相污染。

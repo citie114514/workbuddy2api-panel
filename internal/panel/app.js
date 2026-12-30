@@ -395,6 +395,12 @@ function renderAccounts(list) {
     let cls = '', tag;
     if (s.disabled) { cls = 'off'; tag = '<span class="tag bad">已禁用</span>'; }
     else if (s.paused) { cls = 'off'; tag = '<span class="tag warn">已暂停选号</span>'; }
+    else if (s.auth_revoked) {
+      // 凭据作废是「等重新登录」的持久态（until 只是下一次复验时刻），不显示倒计时：
+      // 倒计时会让人以为「到点就自动恢复」，实际只有重新登录才能救。
+      cls = 'cool';
+      tag = '<span class="tag warn">需重新登录</span>';
+    }
     else if (cool > 0) {
       cls = 'cool';
       const kind = bl > Math.max(s.cool_remaining_sec || 0, dg > 0 ? dg : 0) ? '熔断'
