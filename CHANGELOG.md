@@ -3,6 +3,15 @@
 本文件是 GitHub Release 正文的数据源：打 `v*` tag 发版时，CI 自动提取对应章节写入发行说明。
 格式：`## vX.Y.Z（日期）` 起头，下一个 `## ` 结尾。新版本发版前在文件顶部追加章节。
 
+## 未发布
+
+### 修复：后台余额轮询不再探测「凭据作废」的账号
+
+- **现象**：CN 账号凭据被上游作废（`auth_revoked`）后，日志持续出现 `balance … 连败 N 次，本轮退避跳过` 与 `401 session_dead`，面板上一直「需重新登录」却不自愈。
+- **根因**：`scheduler.runBalanceRefresh` 的后台轮询只跳过 `Disabled` / `Paused`，没跳过 `auth_revoked` 账号——每 ~5min 仍对它打 `UserResource`（只带 AT），作废号的 AT 可能尚未过期，于是反复 401 并把连败计数刷到上限。
+- **改动**：`runBalanceRefresh` 跳过 `st.AuthRevoked` 的账号（与暂停号同等对待）；复验唯一交给 `runSessionRecheck` 的 refresh 专用探针（到点用 refresh 求证一次）。签到 / 手动刷新不受此限。新增 `TestBalanceRefreshSkipsAuthRevoked`。
+- **注意**：这是作废**之后**的降噪，不能阻止上游撤销 OAuth 会话族本身。
+
 ## v1.19.2（2026-12-30）
 
 ### 修复：凭据作废的账号不再「到期自动回池」被反复捞回
