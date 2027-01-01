@@ -2231,7 +2231,9 @@ func retryAfterHeader(d time.Duration) string {
 //     起 · softStreak 指数、封顶 soft_rate_max 的既有 CooldownSoftRate 有界退避。
 //     基数经 jitterDur 抖动（防多账号同相位冷却到期再聚团）。
 //   - ErrNotFound → Cooldown(CoolSoft, notFoundCooldown 固定 60s)：短冷却防雪崩。
-//   - ErrSessionDead → Disable：session 死亡，永久禁用（需人工重登）。
+//   - ErrSessionDead → 非网关裸 401（业务 12153 信封）才 Disable；裸边缘 401
+//     先经 recoverGateway401 用 refresh hop 求证（Alive→采纳新凭据重试 /
+//     Revoked→固定冷却 / Inconclusive→软冷却），不因单个路由 401 判死账号。
 //   - ErrContentBlocked → 不罚账号；passthrough 首遇触发降级重试，最终仍拦则回 400。
 //   - ErrBadParams → 不罚账号，且与 ErrPromptTooLong/ErrImageInvalid 同待遇：
 //     调用方在轮转循环内即刻 400 透传原文终止（换号必然同样失败）。
